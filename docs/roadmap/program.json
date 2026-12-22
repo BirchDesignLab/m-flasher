@@ -6,17 +6,36 @@
   "plan": "docs/roadmap/plan.md",
   "atOnce": 1,
   "steps": [
-    { "id": "F", "kind": "wave", "what": "foundation: data folder, sector store, snapshot hook, command table, pages, rooms", "tasks": "F1,F2,F3,F4,F5,F6", "branch": "lane-f-foundation", "cap": 60, "builds": "claude-only", "name": "lane-f", "wait": true, "timeoutMin": 60 },
-    { "id": "T", "kind": "wave", "what": "history", "tasks": "T1,T2,T3,T4,T5,T6", "branch": "lane-t-history", "cap": 60, "builds": "claude-only", "name": "lane-t", "wait": true, "timeoutMin": 60, "needs": ["merged:F"] },
-    { "id": "V", "kind": "wave", "what": "pre-flight", "tasks": "V1,V2,V3,V4,V5,V6", "branch": "lane-v-preflight", "cap": 60, "builds": "claude-only", "name": "lane-v", "wait": true, "timeoutMin": 60, "needs": ["merged:F"] },
-    { "id": "H", "kind": "wave", "what": "hub client", "tasks": "H1,H2,H3,H4,H5", "branch": "lane-h-hub", "cap": 50, "builds": "claude-only", "name": "lane-h", "wait": true, "timeoutMin": 60, "needs": ["merged:F"] },
-    { "id": "L", "kind": "wave", "what": "lab: watch and the MCP server", "tasks": "L1,L2,L3,L4,L5,L6", "branch": "lane-l-lab", "cap": 60, "builds": "claude-only", "name": "lane-l", "wait": true, "timeoutMin": 60, "needs": ["merged:F"] },
-    { "id": "P", "kind": "wave", "what": "paper backup", "tasks": "P1,P2,P3,P4,P5,P6", "branch": "lane-p-paper", "cap": 60, "builds": "claude-only", "name": "lane-p", "wait": true, "timeoutMin": 60, "needs": ["merged:F"] },
-    { "id": "C", "kind": "wave", "what": "cartridges", "tasks": "C1,C2,C3,C4,C5,C6", "branch": "lane-c-cartridges", "cap": 60, "builds": "claude-only", "name": "lane-c", "wait": true, "timeoutMin": 60, "needs": ["merged:T"] },
-    { "id": "E", "kind": "wave", "what": "twin: the emulator boot check", "tasks": "E1,E2,E3,E4,E5", "branch": "lane-e-twin", "cap": 50, "builds": "claude-only", "name": "lane-e", "wait": true, "timeoutMin": 60, "needs": ["merged:V"] },
-    { "id": "K", "kind": "wave", "what": "kiosk", "tasks": "K1,K2,K3,K4,K5,K6", "branch": "lane-k-kiosk", "cap": 60, "builds": "claude-only", "name": "lane-k", "wait": true, "timeoutMin": 60, "needs": ["merged:C"] },
-    { "id": "provenance", "kind": "wave", "what": "hub: built-from-source checked here (H6)", "tasks": "H6", "branch": "lane-h-provenance", "cap": 12, "builds": "claude-only", "name": "lane-h6", "wait": true, "timeoutMin": 60, "needs": ["merged:H", "ruled:provenance"] },
-    { "id": "hardware", "kind": "you", "what": "walk docs/roadmap/hardware-checklist.md on a real FM-1", "needs": ["merged:T", "merged:V", "merged:H", "merged:L", "merged:P", "merged:C", "merged:E", "merged:K"] },
+    { "id": "Fa", "kind": "wave", "what": "foundation 1 of 3: the data folder, the rooms, the sector store", "tasks": "F1,F2", "branch": "lane-f-a", "cap": 22, "builds": "claude-only", "name": "lane-f-a", "wait": true, "timeoutMin": 60 },
+    { "id": "Fb", "kind": "wave", "what": "foundation 2 of 3: pruning, the snapshot hook, the command table", "tasks": "F3,F4", "branch": "lane-f-b", "cap": 22, "builds": "claude-only", "name": "lane-f-b", "wait": true, "timeoutMin": 60, "needs": ["merged:Fa"] },
+    { "id": "Fc", "kind": "wave", "what": "foundation 3 of 3: the pages seam, seams.md, the crates", "tasks": "F5,F6", "branch": "lane-f-c", "cap": 22, "builds": "claude-only", "name": "lane-f-c", "wait": true, "timeoutMin": 60, "needs": ["merged:Fb"] },
+
+    { "id": "Ta", "kind": "wave", "what": "history 1 of 2: the model, keeping images, the history and diff commands", "tasks": "T1,T2,T3", "branch": "lane-t-a", "cap": 32, "builds": "claude-only", "name": "lane-t-a", "wait": true, "timeoutMin": 60, "needs": ["merged:Fc"] },
+    { "id": "Tb", "kind": "wave", "what": "history 2 of 2: rollback, the history page", "tasks": "T4,T5,T6", "branch": "lane-t-b", "cap": 32, "builds": "claude-only", "name": "lane-t-b", "wait": true, "timeoutMin": 60, "needs": ["merged:Ta"] },
+
+    { "id": "Ha", "kind": "wave", "what": "hub 1 of 2: the catalogue, reading it once a day, packages from makers' releases", "tasks": "H1,H2,H3", "branch": "lane-h-a", "cap": 32, "builds": "claude-only", "name": "lane-h-a", "wait": true, "timeoutMin": 60, "needs": ["merged:Fc"] },
+    { "id": "Hb", "kind": "wave", "what": "hub 2 of 2: the hub commands and install, the hub page", "tasks": "H4,H5", "branch": "lane-h-b", "cap": 22, "builds": "claude-only", "name": "lane-h-b", "wait": true, "timeoutMin": 60, "needs": ["merged:Ha"] },
+
+    { "id": "Va", "kind": "wave", "what": "pre-flight 1 of 2: the report, the checks, the guard in the write path", "tasks": "V1,V2,V3", "branch": "lane-v-a", "cap": 32, "builds": "claude-only", "name": "lane-v-a", "wait": true, "timeoutMin": 60, "needs": ["merged:Fc"] },
+    { "id": "Vb", "kind": "wave", "what": "pre-flight 2 of 2: against a backup, in the confirmation, the page", "tasks": "V4,V5,V6", "branch": "lane-v-b", "cap": 32, "builds": "claude-only", "name": "lane-v-b", "wait": true, "timeoutMin": 60, "needs": ["merged:Va"] },
+
+    { "id": "Ca", "kind": "wave", "what": "cartridges 1 of 2: the type, plan_cartridge, the cartridge file", "tasks": "C1,C2,C3", "branch": "lane-c-a", "cap": 32, "builds": "claude-only", "name": "lane-c-a", "wait": true, "timeoutMin": 60, "needs": ["merged:Tb"] },
+    { "id": "Cb", "kind": "wave", "what": "cartridges 2 of 2: eject and swap, the cart commands, the shelf page", "tasks": "C4,C5,C6", "branch": "lane-c-b", "cap": 32, "builds": "claude-only", "name": "lane-c-b", "wait": true, "timeoutMin": 60, "needs": ["merged:Ca"] },
+
+    { "id": "Ea", "kind": "wave", "what": "twin 1 of 2: the emulator as an optional dependency, boot_check", "tasks": "E1,E2", "branch": "lane-e-a", "cap": 22, "builds": "claude-only", "name": "lane-e-a", "wait": true, "timeoutMin": 60, "needs": ["merged:Vb"] },
+    { "id": "Eb", "kind": "wave", "what": "twin 2 of 2: the check in pre-flight, the twin commands, the picture in the window", "tasks": "E3,E4,E5", "branch": "lane-e-b", "cap": 32, "builds": "claude-only", "name": "lane-e-b", "wait": true, "timeoutMin": 60, "needs": ["merged:Ea"] },
+
+    { "id": "Pa", "kind": "wave", "what": "paper 1 of 2: the container, codes with spares, the printable page", "tasks": "P1,P2,P3", "branch": "lane-p-a", "cap": 32, "builds": "claude-only", "name": "lane-p-a", "wait": true, "timeoutMin": 60, "needs": ["merged:Fc"] },
+    { "id": "Pb", "kind": "wave", "what": "paper 2 of 2: reading a page back, the restore planner, the page in the window", "tasks": "P4,P5,P6", "branch": "lane-p-b", "cap": 32, "builds": "claude-only", "name": "lane-p-b", "wait": true, "timeoutMin": 60, "needs": ["merged:Pa"] },
+
+    { "id": "La", "kind": "wave", "what": "lab 1 of 2: watch", "tasks": "L1,L2,L3", "branch": "lane-l-a", "cap": 32, "builds": "claude-only", "name": "lane-l-a", "wait": true, "timeoutMin": 60, "needs": ["merged:Fc"] },
+    { "id": "Lb", "kind": "wave", "what": "lab 2 of 2: the MCP server", "tasks": "L4,L5,L6", "branch": "lane-l-b", "cap": 32, "builds": "claude-only", "name": "lane-l-b", "wait": true, "timeoutMin": 60, "needs": ["merged:La"] },
+
+    { "id": "Ka", "kind": "wave", "what": "kiosk 1 of 2: the state machine, its bounds, the worker", "tasks": "K1,K2,K3", "branch": "lane-k-a", "cap": 32, "builds": "claude-only", "name": "lane-k-a", "wait": true, "timeoutMin": 60, "needs": ["merged:Cb"] },
+    { "id": "Kb", "kind": "wave", "what": "kiosk 2 of 2: the loop, the kiosk command, the Raspberry Pi page", "tasks": "K4,K5,K6", "branch": "lane-k-b", "cap": 32, "builds": "claude-only", "name": "lane-k-b", "wait": true, "timeoutMin": 60, "needs": ["merged:Ka"] },
+
+    { "id": "provenance", "kind": "wave", "what": "hub: built-from-source checked here (H6)", "tasks": "H6", "branch": "lane-h-provenance", "cap": 12, "builds": "claude-only", "name": "lane-h6", "wait": true, "timeoutMin": 60, "needs": ["merged:Hb", "ruled:provenance"] },
+    { "id": "hardware", "kind": "you", "what": "walk docs/roadmap/hardware-checklist.md on a real FM-1", "needs": ["merged:Tb", "merged:Hb", "merged:Vb", "merged:Cb", "merged:Eb", "merged:Pb", "merged:Lb", "merged:Kb"] },
     { "id": "showcase", "kind": "session", "what": "the fork's README and the page on how each feature works", "branch": "showcase", "brief": "docs/roadmap/briefs/showcase.md", "on": "claude", "cap": 2, "timeoutMin": 60, "needs": ["done:hardware"] }
   ]
 }
