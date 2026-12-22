@@ -1,0 +1,37 @@
+{
+  "name": "m-flasher",
+  "shell": "bash",
+  "budget": "standard",
+  "verify": {
+    "typecheck": "cargo check --all-targets",
+    "test": "cargo test --release"
+  },
+  "testSummaryHint": "cargo's \"test result: ok. N passed; N failed; N ignored\" line for each test binary",
+  "guards": {
+    "files": [
+      "Cargo.toml [profile.*], [features] and dependency lines",
+      "Cargo.lock",
+      ".cargo/config.toml",
+      "build.rs",
+      ".github/workflows/*.yml",
+      ".gitignore",
+      "linux/70-m-flasher.rules",
+      "scripts/roadmap/sdd-profile.json",
+      "docs/roadmap/SPEC.md",
+      "docs/roadmap/plan.md",
+      "docs/roadmap/tasks/*.md"
+    ],
+    "suppressions": ["#[allow(", "#![allow(", "#[cfg(any())]", "unsafe impl"],
+    "skipMarkers": ["#[ignore", "need!(", "return; // skipped"],
+    "testFiles": "src/tests.rs, the #[cfg(test)] modules beside the code, and web/test/*.test.mjs"
+  },
+  "tiers": {
+    "write-path": {
+      "focus": "flash write safety: a write that does not go through Plan::new and Session::apply; allowed ranges that reach the boot area or factory data; a refusal, check, warning or the pre-write recovery backup removed or loosened; an error path that leaves a unit erased with no word of where its backup is; a snapshot or cache failure that stops or delays a write; arithmetic on addresses and lengths that can wrap or slice out of range",
+      "budget": "strict"
+    }
+  },
+  "dataPolicy": "fixtures are synthetic: no firmware, bootloader or flash image that is not already in data/ or made by the test itself, no text copied from a maker's catalogue entry, no real unit id, Bluetooth address or chip key record",
+  "globalConstraints": "- Read docs/roadmap/SPEC.md first: its rules hold for every task.\n- One write path: new code never calls Flash::erase or Flash::program. A change to a unit is a Plan built by Plan::new and applied by Session::apply.\n- Nothing is weakened: no refusal, check, warning or the pre-write recovery backup is removed or loosened.\n- The boot area and the factory data are written only by the planners that exist, under their rules, unless the brief says otherwise in so many words.\n- Never run the built program's device commands (info, backup, restore, firmware, bootloader, run-ram, download-mode, watch, kiosk, mcp, cart, paper restore, rollback) and never open the window: a real unit may be plugged into this computer. Tests run against FakeFlash and MockRom only.\n- TDD: a failing test before each behaviour change. No test needs a unit, the network or FLASHER_TEST_DATA; a test that uses real packages skips without it, as the existing ones do, and is never the only proof.\n- A crate is added only if the brief names it. Lanes after the foundation do not edit Cargo.toml.\n- Network code lives in the hub module only: HTTPS GETs to the hosts the brief names. No telemetry, no uploads.\n- A lane touches its own files and the room the foundation made for it. A change to a shared file (ops.rs, controller.rs, ui.rs, cli.rs, main.rs) is only what the brief names.\n- No new compiler warnings. Match the surrounding code's comments and names. No em dashes in anything a person reads.\n- Windows, macOS and Linux all keep building: platform code stays behind cfg as the existing code has it.\n- Stage named paths only: no `git add -A`, `git add .` or `git add -f`. Never commit target/, sandbox/ or .claude/.\n- Commit on the current branch. No push, no remote, no new branch.",
+  "trailer": "Co-Authored-By: Claude <noreply@anthropic.com>"
+}
