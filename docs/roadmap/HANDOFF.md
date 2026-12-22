@@ -96,3 +96,10 @@ checklist's headings) and disagreement 4 (the review named no fix). Three calls 
 worth a look: `ask_plan` returns `Result<bool, Error>` so `--json` can carry a refusal;
 `Outcome.json` was fixed in V1, where it is declared; and through the K5 fix, planning a
 cartridge saves a backup on a dry run too. The edits were not read back by a second reviewer.
+
+## Update: the program now runs in phases
+
+Steps 2 to 4 of "To go on" are done (the roadmap is merged into `main`, the kit profile is
+installed, the program is in the records). The program is cut into 20 small phases, and one
+command says what is next or runs it: see `docs/roadmap/PHASES.md`. The single commands printed
+above for the foundation are replaced by `node scripts/roadmap/next.mjs`.
