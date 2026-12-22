@@ -22,8 +22,8 @@ guarded way to write.
   `fm1_016_image`, `image_016`, `package`, `own`, `session_with`, `fm1_session`.
 
 ### Behaviour
-Paths: this lane's two module rooms are written here as `src/watch/` and `src/mcp/`. If
-`seams.md` places them elsewhere, its paths win and the file and item names below stay.
+Paths: this lane's two module rooms are `src/watch.rs` and `src/mcp.rs`, with their files under
+`src/watch/` and `src/mcp/`.
 
 `src/watch/settle.rs`:
 
@@ -99,13 +99,17 @@ pub fn round<F: Flash>(s: &mut Session<F>, raw: &[u8], accept_warnings: bool,
   Every outcome but `Written` and `Failed` has `State::Untouched`. `warnings` is the plan's from
   step 4 on. `backup` and `can_start` are read from the session after the last step.
 
+If lane V is built when this task is (`src/preflight.rs` has `Report::for_plan`), `write` calls
+`preflight::Report::for_plan(s, plan).allow()` before `apply`; a refusal is the error, with the
+state `Untouched`. If it is not, lane V adds the call.
+
 `can_start` is what later tasks use to decide whether a unit may leave download mode: a unit
 whose firmware does not check out (part-written now, or already when the session opened) is
 never started.
 
 ### Files
 - Add `src/watch/settle.rs`, `src/watch/round.rs`.
-- Change `src/watch/mod.rs` (the room): declare the two modules.
+- Change `src/watch.rs` (the room): declare the two modules.
 - Change `src/tests.rs` only if `seams.md` does not say it is done: the helper functions
   `image_016`, `image_016_with`, `fm1_016_image`, `package`, `package_with`, `own`,
   `session_with`, `fm1_session` become `pub(crate)`. Nothing else in that file.
@@ -304,7 +308,7 @@ backup folder. L5 and L6 drive the MCP server with the same fake, so keep these 
 ### Files
 - Add `src/watch/bench.rs` (the trait and `Seen` only), `src/watch/run.rs`,
   `src/watch/fake.rs`.
-- Change `src/watch/mod.rs`: declare them.
+- Change `src/watch.rs`: declare them.
 - Do not touch `src/cli.rs` or anything under `src/cli/`, `src/ops.rs`, `src/midi.rs`,
   `src/scsi.rs`, `Cargo.toml`.
 
@@ -514,7 +518,7 @@ it: this is from how Windows treats such programs and is confirmed in the hardwa
 ### Files
 - Add `src/watch/words.rs`, `src/watch/stop.rs`, `docs/lab.md`.
 - Change `src/watch/bench.rs` (`RealBench`), `src/watch/round.rs` (the one line in `write`),
-  `src/watch/mod.rs`, `src/cli/watch.rs` (the room), `src/macos.rs` (`usb_helper`, as above),
+  `src/watch.rs`, `src/cli/watch.rs` (the room), `src/macos.rs` (`usb_helper`, as above),
   and the usage text where `seams.md` says a command adds its line.
 - Do not touch `Cargo.toml`, `src/main.rs`, the command table beyond that usage line,
   `src/ops.rs`, `src/midi.rs`, `docs/usage.md`.
@@ -702,7 +706,7 @@ the call log {path}: {e}")`. The server writes:
 
 ### Files
 - Add `src/mcp/proto.rs`, `src/mcp/log.rs`.
-- Change `src/mcp/mod.rs` (the room): declare them.
+- Change `src/mcp.rs` (the room): declare them.
 - Do not touch `src/cli/mcp.rs` (the command stays as the foundation left it until L5),
   `Cargo.toml`, `src/main.rs`.
 
@@ -869,7 +873,7 @@ handshake of 2025-11-25 and 2025-06-18).
 
 ### Files
 - Add `src/mcp/tools.rs`.
-- Change `src/mcp/mod.rs`, `src/cli/mcp.rs` (the room), `docs/lab.md`.
+- Change `src/mcp.rs`, `src/cli/mcp.rs` (the room), `docs/lab.md`.
 - Do not touch `src/watch/` except to make an item `pub`, `Cargo.toml`, `src/main.rs`,
   `src/store.rs`, `docs/usage.md`.
 
@@ -994,7 +998,9 @@ Otherwise the plan replaces the one that waited, and the answer is `plan_id`, `e
    {n} warning(s) and was not written. Read them, and call apply_plan again with
    accept_warnings: true if they are acceptable: {warnings}".
 6. `model_settled` and `firmware_only` once more, then `round::write` (L1), which holds the
-   `Writing` guard. The plan is dropped whatever the result.
+   `Writing` guard. The plan is dropped whatever the result. A write of this tool goes through
+   `round::write` and nowhere else, so pre-flight's `Report::for_plan(..).allow()` (L1, when lane V
+   is built) holds here too; if `round::write` does not have it and lane V is built, add it there.
    - written: `{"written": true, "sectors", "kib", "verified": true, "backup", "firmware",
      "app"}`, the last two from the session's analysis after the write.
    - `State::Partial`: "{error}; the unit is part-written and will not start: it stays in
@@ -1038,7 +1044,7 @@ says in these or plainer words:
 ### Files
 - Add `src/mcp/write.rs`.
 - Change `src/mcp/tools.rs` (`Lab` holds the waiting plan, lists and calls the four tools;
-  `Units::take_session`; the one changed text), `src/mcp/mod.rs`, `src/cli/mcp.rs` (`prepare`
+  `Units::take_session`; the one changed text), `src/mcp.rs`, `src/cli/mcp.rs` (`prepare`
   takes `--allow-writes` into `McpOptions { pub writes: bool, .. }`; the two lines; the usage
   line), `docs/lab.md`.
 - Do not touch `src/ops.rs`, `src/jl.rs`, `src/watch/` except to make an item `pub`,
@@ -1140,8 +1146,8 @@ whole run.
 
 `docs/roadmap/seams.md` should say each of these. The briefs name a fallback where there is one.
 
-- The rooms: two modules the lane may add files to, written here as `src/watch/` and
-  `src/mcp/`, and the commands `watch` and `mcp` in the table (`src/cli/watch.rs`,
+- The rooms: two modules the lane may add files to, `src/watch.rs` and `src/mcp.rs` with their
+  folders `src/watch/` and `src/mcp/`, and the commands `watch` and `mcp` in the table (`src/cli/watch.rs`,
   `src/cli/mcp.rs`). Lane L uses no page of the window.
 - A command gets the words after its name, and can have flags of its own that the table does
   not refuse as unknown: `watch` has `--accept-warnings`, `--now`, `--port NAME`, `--settle MS`;

@@ -191,7 +191,7 @@ tests calls it until K5, and a module nothing calls brings dead-code warnings; K
 
 ### Files
 - Added: `src/kiosk/machine.rs` (with its tests in a `#[cfg(test)] mod tests` at the end).
-- Changed: the kiosk room file (`src/kiosk/mod.rs`, or as `seams.md` names it): the one `mod`
+- Changed: the kiosk room file (`src/kiosk.rs`, with the lane's files under `src/kiosk/`): the one `mod`
   line and a `//!` comment saying what the kiosk is.
 - Not touched: everything else. No device code, `ops.rs`, `controller.rs`, `cli`, `Cargo.toml`.
 
@@ -458,6 +458,10 @@ pub fn unit_folder(root: &Path, unit: Option<&str>, image: &[u8]) -> PathBuf;
 
 The worker never calls `Flash::erase` or `Flash::program`, never builds a `Plan` itself, and
 never retries a failed write: what failed is reported, with its backup.
+
+If lane V is built when this task is (`src/preflight.rs` has `Report::for_plan`), `write` calls
+`preflight::Report::for_plan(&session, &plan).allow()?` before `Session::apply`; a refusal is
+`Input::PlanRefused` with its words and nothing is written. If it is not, lane V adds the call.
 
 For the tests add `src/kiosk/fake.rs` (`#[cfg(test)]` only): `FakeUnit`, a `Flash` that wraps a
 `FakeFlash`, passes every method on, keeps the `Show::Text` lines it was sent (row and text)
@@ -732,7 +736,9 @@ impl Job {
   when there is none. `plan` is lane C's planner for putting a cartridge on a unit, and
   nothing else of lane C: the kiosk never ejects, so a stranger's unit never changes the
   shelf (the unit's old data is in its recovery backup). If lane C offers the insert only
-  together with an eject, do not call it: stop and report. For each warning lane C's planner
+  together with an eject, do not call it: stop and report. The planner is
+  `Session::plan_cartridge(&cart, &kept)` (C2): `plan` calls `s.save_backup(None)`, then
+  `cart::plan::kept_in_backup(s, &path)`, then `plan_cartridge`. For each warning lane C's planner
   can give (read it), add a name to `warnings::warning_code` and `WARNING_CODES`, with a test
   that makes the warning with that planner.
 - `--model` can only narrow: one not in `fits` is refused, `--model X: <job name> is for
@@ -771,8 +777,8 @@ If the table can only return 0 or 1, the command flushes the sink and calls
 
 **The real dock** (`src/kiosk/usb_dock.rs`, `UsbDock`): `present` is the paths of
 `find_devices()`; `open` is what the other commands do (`Device::open`, `Connection::start`,
-`Session::open`, or the one function `seams.md` gives for it, so the snapshot hook is
-attached); `limit` is 4 on Linux and 1 everywhere else; `problem` is `SG_DRIVER` when
+`Session::open`), then `cli::unit::attach(&mut s, None, Recorder::standard(|m| eprintln!("{m}")))`,
+without which `Session::open` leaves no recorder and nothing is recorded as first read; `limit` is 4 on Linux and 1 everywhere else; `problem` is `SG_DRIVER` when
 `needs_sg_driver()`. Nothing in it can be tested without a unit: keep it to those calls.
 
 Why `limit` is 1 off Linux, to be kept as the comment on it: on Windows without administrator
@@ -1130,7 +1136,7 @@ No other crate: signals use `libc` (already there on Linux and macOS) and `windo
 
 ## Needs from the foundation
 
-- **The room.** A module `kiosk` as a folder (`src/kiosk/mod.rs`) that the lane adds files
+- **The room.** A module `kiosk` (`src/kiosk.rs`, its files under `src/kiosk/`) that the lane adds files
   to, and a `kiosk` command in the table. The lane declares its modules `#[cfg(test)]` until
   K5 wires the command, since a module nothing calls brings dead-code warnings and
   `#[allow(` is a guarded suppression: `seams.md` should say this is the way, or give

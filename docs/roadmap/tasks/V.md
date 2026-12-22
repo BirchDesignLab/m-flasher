@@ -142,7 +142,7 @@ The work is in functions the tests call, apart from the table's adapter:
 ```rust
 pub(crate) enum Action { Image(PathBuf) }
 pub(crate) struct Job { pub action: Action }
-pub(crate) struct Outcome { pub exit: i32, pub text: Vec<String>, pub json: String }
+pub(crate) struct Outcome { pub exit: i32, pub text: Vec<String>, pub json: Json }  // crate::cli::out::Json
 pub(crate) fn run_job(job: &Job) -> Result<Outcome, Error>
 ```
 
@@ -181,12 +181,11 @@ Verdict: passed
 ```
 
    `verdict` is `passed`, `warned` or `refused`; `refusal` is the reason or `null`; `flash` is `null`
-   when not known. Write it with the JSON writer seams.md names for commands. If it names none, write
-   it by hand with a local `json_string` that escapes the quote, the backslash and every character
-   below 0x20, as `Session::snapshot` writes a backup's `.json` by hand.
+   when not known. Build it as a `crate::cli::out::Json`; its `Display` writes the one line and
+   escapes the strings.
 
-The adapter prints `json` alone when `--json` is given and the `text` lines otherwise, both on
-standard output, and returns `exit`. An `Err` leaves by the table's own error path (exit 1). Wrong
+The adapter gives `json` to `Out::emit` when `--json` is given and the `text` lines to `Out::say`
+otherwise, both on standard output, and passes `exit` to `Out::set_exit`. An `Err` leaves by the table's own error path (exit 1). Wrong
 arguments are `Error::Refused` with the usage above.
 
 ### Files
@@ -492,15 +491,15 @@ already accepted, and no planner reads it. No refusal, warning or check of `plan
 `plan_firmware`, `plan_bootloader`, `Plan::new` or `Session::apply` is removed or reworded. No
 `#[allow(`.
 
-**1. `Plan` says when it writes factory data** (`src/ops.rs`). Add to `Plan`:
+**1. `Plan` says when it writes factory data** (`src/ops.rs`). `Plan` already has the field (F1):
 
 ```rust
 /// The factory ranges this change means to write: empty unless the planner says so.
-/// Pre-flight refuses a change to factory data that is not listed here.
 pub factory: Vec<(usize, usize)>,
 ```
 
-`Plan::new` keeps its signature and sets it empty. `plan_restore` ends with:
+Pre-flight reads it and refuses a change to factory data that is not listed there; its
+`#[allow(dead_code)]` goes. `Plan::new` sets it empty. `plan_restore` ends with:
 
 ```rust
 let mut plan = Plan::new("Restore a backup".into(), &self.flash, target, allowed, notes, warnings)?;
@@ -623,10 +622,23 @@ So every write command shows the report under the plan and its warnings, and a r
 the command as any refusal does (`Refused: ...`, exit 1) before the question, with `--yes` too.
 `confirm_and_apply` becomes `pub(crate)` for its test.
 
+The commands of the table ask through `ask_plan` in `src/cli/unit.rs` (F6), which does not call
+`confirm_and_apply`. There, after the plan is shown (with `--json`, after its line is emitted), when
+the plan has sectors and before the question or the `true`:
+
+```rust
+let report = crate::preflight::Report::for_plan(s, plan);
+for line in report.lines() {
+    out.note(line);   // standard error in both forms
+}
+report.allow()?;
+```
+
 ### Files
-- Changed: `src/preflight.rs`; `src/ops.rs` (the field on `Plan`, its initial value in `Plan::new`,
-  the last lines of `plan_restore`, the first line of `Session::apply`, the `#[allow]` removed);
-  `confirm_and_apply` in `src/cli.rs` or where seams.md says it moved.
+- Changed: `src/preflight.rs`; `src/ops.rs` (the last lines of `plan_restore`, the first line of
+  `Session::apply`, the two `#[allow]`s removed);
+  `confirm_and_apply` in `src/cli.rs` or where seams.md says it moved; `ask_plan` in
+  `src/cli/unit.rs`.
 - Not touched: `plan_firmware`, `plan_bootloader`, the rest of `plan_restore` and `Session::apply`,
   `src/formats.rs`, `src/boards.rs`, `src/controller.rs`, `src/ui.rs`, `src/ui/`, `Cargo.toml`, any
   other lane's file.
@@ -661,6 +673,9 @@ Units are `FakeFlash`; "nothing was written" means `dev.programmed == 0`, `dev.m
   bootloader is not changed.
 - `the_command_line_refuses_what_preflight_refuses`: `confirm_and_apply` with `yes` set and a plan
   the report refuses returns `Error::Refused` with that reason and nothing was written.
+- `a_table_command_refuses_what_preflight_refuses`: `ask_plan` with `yes`, with and without
+  `--json`, on a plan the report refuses returns `Error::Refused` with that reason and nothing
+  was written.
 - `a_report_for_a_plan_has_fourteen_checks_in_order`.
 
 ### Done when
@@ -892,8 +907,10 @@ twin's screen the same way, through `with_picture`.
 
 **2. The plan's view carries the report** (`src/controller.rs`). `PlanView` gains
 `pub report: Option<crate::preflight::Report>`: `None` for a backup, a need and a planner's refusal.
-In `replan_now` the report is made while the unit is still locked
-(`Report::for_plan(unit, &plan)` on the planner's `Ok`), and the view is made by one new function:
+The `match` that makes the view is in `publish` (F5), which `replan_now` and `plan_custom` both
+use. Both make the report while the unit is still locked (`Report::for_plan(unit, &plan)` on the
+planner's `Ok`) and hand `publish` a `Result<(Plan, Report), Error>`; the F5 tests in `seam_tests`
+that call `publish` pass a report too. `publish` makes the view with one new function:
 
 ```rust
 /// The window's view of a plan with its report. A report that refuses gives a refusal:
@@ -968,7 +985,8 @@ spoken labels do not change.
 
 ### Files
 - Changed: `src/preflight.rs` (`Picture`, the field, `with_picture`, `spoken`, the change map);
-  `src/controller.rs` (`PlanView::report`, `view_of`, and `replan_now` using it); `src/ui.rs`
+  `src/controller.rs` (`PlanView::report`, `view_of`, `publish` using it, `replan_now` and
+  `plan_custom` making the report); `src/ui.rs`
   (`review_body`, the `Dialog::Review` arm, the textures kept on `App`); `src/ui/preflight.rs` (the
   strip).
 - Not touched: `Controller::confirm`, `src/ops.rs`, `src/formats.rs`, `src/cli.rs` and `src/cli/`,
@@ -1164,7 +1182,7 @@ None. The JSON of the command is written by hand unless the foundation names a w
   `image_016_with`, `package`, `package_with`, `with_boot_area`, `set_config_crc`, `stock_boot`,
   `older_size`, `with_version`, `one_sector_change`.
 - **For seams.md, so the other lanes know:**
-  - A planner that means to write factory data lists the ranges in `Plan::factory` (V3 adds the
+  - A planner that means to write factory data lists the ranges in `Plan::factory` (F1 adds the
     field), or the guard in `Session::apply` refuses the write. Lane P needs this. Cartridges and
     firmware installs leave it empty, and the guard then proves they keep the factory data.
   - A lane that writes without the REVIEW dialog or `confirm_and_apply` (watch, mcp, kiosk) calls

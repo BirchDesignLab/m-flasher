@@ -64,7 +64,18 @@ So `DataDir::standard().backups()` is always `default_backup_dir()`, with and wi
 **2. Visibility, nothing else.** In `src/ops.rs`: `write_synced`, `sync_dir`, `give_to_sudo_user`
 and `json_text` become `pub(crate)`. In `src/tests.rs`: `session`, `session_with`, `apply`,
 `fm1_016_image`, `image_016`, `image_016_vm`, `image_016_with`, `package`, `package_with`,
-`package_files`, `fm1_session`, `own` and `one_sector_change` become `pub(crate)`. No body changes.
+`package_files`, `fm1_session`, `own`, `one_sector_change`, `image_with_usr`, `with_boot_area`,
+`set_config_crc`, `stock_boot`, `older_size` and `with_version` become `pub(crate)`, and in
+`src/sectormap.rs` so does `region_of`. No body changes.
+
+Also in `src/ops.rs`, `Plan` gains one field, set to empty by `Plan::new`, whose signature does
+not change. Lane P sets it and lane V reads it:
+
+```rust
+    /// The factory ranges this change means to write: empty unless the planner says so.
+    #[allow(dead_code)] // read by pre-flight (lane V)
+    pub factory: Vec<(usize, usize)>,
+```
 
 **3. The rooms.** Nine new files, each holding two doc lines and no code, and `main.rs` lists them
 (with `paths` and `store`) in its alphabetical module list:
@@ -206,9 +217,10 @@ Decisions:
 ### Files
 - Added: `src/paths.rs`, `src/store.rs`, and the nine room files of the table above.
 - Changed: `src/main.rs` (eleven `mod` lines), `src/cli.rs` (`default_backup_dir`: the three
-  lines), `src/ops.rs` (four functions `pub(crate)`), `src/tests.rs` (thirteen functions
-  `pub(crate)`).
-- Not touched: `Session`, `Plan` and every other body in `src/ops.rs`; `src/controller.rs`;
+  lines), `src/ops.rs` (four functions `pub(crate)`, the field of `Plan`), `src/tests.rs`
+  (nineteen functions `pub(crate)`), `src/sectormap.rs` (`region_of` `pub(crate)`).
+- Not touched: `Session` and every body in `src/ops.rs` but the new field of `Plan` and its
+  empty value in `Plan::new`; `src/controller.rs`;
   `src/ui.rs`; `Cargo.toml`.
 
 ### Tests first
@@ -219,6 +231,9 @@ In `src/paths.rs`:
   `crate::cli::default_backup_dir()`.
 - `an_empty_override_is_no_override`: `data_override` of None and of an empty value is None, of a
   path is that path. (The environment is never changed by a test.)
+
+In `src/ops.rs`:
+- `a_new_plan_writes_no_factory_data`: `factory` of a plan made by `Plan::new` is empty.
 
 In `src/store.rs`:
 - `a_snapshot_names_256_sectors_and_the_image`: for `crate::tests::fm1_016_image()`, 256 hashes,
@@ -241,8 +256,8 @@ In `src/store.rs`:
 ### Done when
 - The tests above pass and `cargo test --release` is green.
 - `cargo build --release` gives no warning it did not give before.
-- The diff of `src/cli.rs`, `src/ops.rs` and `src/tests.rs` is the three lines and the visibility
-  words, nothing else.
+- The diff of `src/cli.rs`, `src/ops.rs`, `src/sectormap.rs` and `src/tests.rs` is the three
+  lines, the field of `Plan` with its empty value, and the visibility words, nothing else.
 
 ### Not in this task
 Any file on disk (F2). Pruning, import, and the session's hook (F3). The command and page rooms
@@ -532,6 +547,8 @@ impl Recorder {
     pub fn standard(say: impl Fn(String) + Send + 'static) -> Option<Recorder>;
     /// Queues a snapshot of `image` as it is now and returns at once. It cannot fail.
     pub fn record(&self, image: &[u8], origin: Origin);
+    /// (unit key, id) of the snapshot last kept. None before the first, and after a failure.
+    pub fn last(&self) -> Option<(String, String)>;
 }
 /// Waits until every snapshot queued in this program is done, at most `limit`. False: it is not.
 pub fn settle(limit: std::time::Duration) -> bool;
@@ -544,6 +561,8 @@ pub fn settle(limit: std::time::Duration) -> bool;
   tried again for the next job), calls `put_at`, and on any error calls `say(format!("History not
   kept: {e}"))`. Then it lowers the count and wakes `settle`. It never panics: no `unwrap` on a
   lock or a channel (`if let Ok(..)`), as the file's rule says.
+- The thread sets what `last` gives after each `put_at`, also when `Put::new` is false, to the
+  snapshot's `unit_key` and `id`, and to None after a failure. Every clone reads the same value.
 - If the thread cannot be started, `new` says `History not kept: cannot start its thread: E` once
   and returns a recorder whose `record` does nothing.
 - `standard` returns None when the environment variable `MFLASHER_HISTORY` is `0`, and always
@@ -614,12 +633,12 @@ All in `src/store.rs`, in temporary folders, with sessions from `crate::tests::f
 - `a_session_records_the_first_read_and_each_verified_write`: a recorder on a temporary root;
   `record("first read")`, then `apply` of `one_sector_change`; after `settle` the unit lists two
   snapshots, reasons `first read` and `after: test`, and the second reads back as the fake
-  flash's memory. `say` was never called.
+  flash's memory. `say` was never called. `last` names the second.
 - `a_write_that_does_not_verify_records_nothing`: `fail_writes = usize::MAX`; `apply` is refused
   as before and one snapshot is listed.
 - `a_store_that_cannot_be_written_never_stops_a_write`: the recorder's root is a file; `apply`
   returns `Ok`, the fake flash holds the target, the recovery backup is where `recovery_path`
-  says, and `say` got a line starting `History not kept: ` for each snapshot.
+  says, and `say` got a line starting `History not kept: ` for each snapshot, and `last` is None.
 - `a_store_that_is_held_never_delays_a_write`: the test holds `File::lock` on `<root>/lock`;
   `apply` returns `Ok` while it is held and `settle(100 ms)` is false; after the lock is let go,
   `settle` is true and the snapshot is listed.
@@ -702,7 +721,8 @@ pub fn help() -> String;
 /// Runs the table's command if the first argument names one. None: it does not, and the caller
 /// goes on as before.
 pub fn dispatch(args: &[String]) -> Option<i32>;
-/// Runs one command with what follows its name: 0, or 1 after `out.fail`.
+/// Runs one command with what follows its name: 0 or the code of `Out::set_exit`, or 1 after
+/// `out.fail`.
 pub fn run_command(cmd: &Command, rest: Vec<String>, out: &mut Out) -> i32;
 ```
 
@@ -710,8 +730,8 @@ pub fn run_command(cmd: &Command, rest: Vec<String>, out: &mut Out) -> i32;
   `m-flasher --yes history` and every other line go to `cli::main` exactly as today.
 - `run_command`: makes `Args::new(rest, cmd.usage)`. If `--help` or `-h` is among them it prints
   `cmd.usage` to standard output and returns 0. If `--json` is among them it takes it out and
-  calls `out.set_json(true)`. Then it calls `cmd.run`; `Err(e)` goes to `out.fail(&e)` and gives
-  1. Each command calls `args.done()` itself, before it acts.
+  calls `out.set_json(true)`. Then it calls `cmd.run`; `Ok` gives the code of `Out::set_exit`,
+  0 if none was set; `Err(e)` goes to `out.fail(&e)` and gives 1. Each command calls `args.done()` itself, before it acts.
 - `help()`, when at least one command has a summary:
 
   ```text
@@ -742,6 +762,8 @@ impl Args {
     pub fn next(&mut self) -> Option<String>;
     /// As `next`; `what` says what is missing ("a snapshot's id").
     pub fn need(&mut self, what: &str) -> Result<String, Error>;
+    /// Takes out every argument left, in order, for a command that reads them itself.
+    pub fn rest(&mut self) -> Vec<String>;
     /// Refuses whatever is left.
     pub fn done(&mut self) -> Result<(), Error>;
 }
@@ -787,6 +809,8 @@ impl Out {
     /// text); with --json also `{"ok":false,"kind":"refused","error":"…"}` on standard output
     /// (kind: refused, usb or io).
     pub fn fail(&mut self, e: &Error);
+    /// The code `run_command` returns when the command returns `Ok`.
+    pub fn set_exit(&mut self, code: i32);
     /// What was captured: ("out" or "err", the line).
     pub fn lines(&self) -> &[(&'static str, String)];
 }
@@ -794,8 +818,8 @@ impl Out {
 
 The `--json` form, for every command of the table: standard output carries only JSON, one value
 a line, each an object; a command that reports once emits one line, one that runs on (watch,
-kiosk) one line an event. Everything for a person is on standard error. The exit code is 0, or 1
-after `fail`.
+kiosk) one line an event. Everything for a person is on standard error. The exit code is 0 or
+what `set_exit` gave, or 1 after `fail`.
 
 **4. The rooms.** Nine files, `src/cli/history.rs`, `cart.rs`, `hub.rs`, `preflight.rs`,
 `twin.rs`, `watch.rs`, `mcp.rs`, `paper.rs`, `kiosk.rs`, each:
@@ -850,6 +874,8 @@ calls `done`, then `say`s the name and `emit`s `{"name":…,"loud":…}`):
 - `a_failing_command_gives_1_and_says_so_as_json`: `sample` with no name gives 1; with `--json`
   "out" has `{"ok":false,"kind":"refused","error":"missing a name…"}` and "err" has the
   `Refused:` line.
+- `an_exit_code_set_by_a_command_is_returned_on_ok`: a command that calls `set_exit(3)` and
+  returns `Ok` gives 3; one that then returns `Err` gives 1.
 - `help_for_a_command_prints_its_usage_and_runs_nothing`.
 - `help_lists_only_commands_with_a_summary`.
 - `table_names_are_unique_and_shadow_no_old_command`: over the real `ROOMS`: no name twice, none
@@ -857,8 +883,8 @@ calls `done`, then `say`s the name and `emit`s `{"name":…,"loud":…}`):
   here says a real room is empty.)
 
 In `src/cli/args.rs`:
-- `options_are_taken_out_and_the_rest_is_refused`: `flag`, `value`, `values`, `next`, `need` and
-  `done`, with each refusal word for word and the usage text after it.
+- `options_are_taken_out_and_the_rest_is_refused`: `flag`, `value`, `values`, `next`, `need`,
+  `rest` and `done`, with each refusal word for word and the usage text after it.
 
 In `src/cli/out.rs`:
 - `json_is_one_line_with_everything_escaped`: a quote, a backslash, a newline, a tab, the
@@ -1099,16 +1125,18 @@ impl Controller {
     /// Plans a page's own change on the connected unit in a background thread. The plan, or its
     /// refusal, is shown as any other and written only by `confirm`, after the review. `what` is
     /// the LCD's and the review's line for it ("ROLL BACK TO 20261222-133052").
+    /// `after`, if given, is kept with the plan and run by `confirm` once `apply` returns `Ok`.
     pub fn plan_custom(&self, what: String,
-                       f: impl FnOnce(&Unit) -> Result<Plan, Error> + Send + 'static);
+                       f: impl FnOnce(&Unit) -> Result<Plan, Error> + Send + 'static,
+                       after: Option<Box<dyn FnOnce(&Unit, &Controller) + Send>>);
     /// Forgets a plan made by `plan_custom` (its page was left): the selected operation is
     /// planned again. Nothing while work is running.
     pub fn drop_custom(&self);
     /// Opens a file dialog of a page's own in a thread, under the same claim as the panel's:
     /// one dialog at a time, none during work, and no write while one is open. `then` gets the
     /// file, if one was chosen, before the claim is given back.
-    pub fn pick_with(&self, open: impl FnOnce() -> Option<PathBuf> + Send + 'static,
-                     then: impl FnOnce(&Controller, PathBuf) + Send + 'static);
+    pub fn pick_with<T: Send + 'static>(&self, open: impl FnOnce() -> Option<T> + Send + 'static,
+                     then: impl FnOnce(&Controller, T) + Send + 'static);
     /// Shows an alert, as a failed work does.
     pub fn alert(&self, kind: AlertKind, text: String);
     /// Asks for a repaint (a page's own thread changed what the page shows).
@@ -1127,11 +1155,16 @@ impl Controller {
   `Error::Refused("no unit connected")` without calling `f` when there is none; and ends with
   `publish(Some(what), result)`. So `confirm`'s rule holds for it unchanged: a choice made after
   the plan means it is not written.
+- **`after`**: kept in a field of the controller beside the plan, set by `plan_custom` once its
+  plan is published. `confirm` takes it and runs it when its `apply` returned `Ok`, with the unit
+  still locked (so it never calls `with_unit`). A failed write keeps it, as it keeps the plan.
+  `publish` of another plan, `drop_custom` and `drop_unit` drop it unrun. This is the one change
+  to `confirm`.
 - **`drop_custom`**: if `custom` is set and nothing is busy, it clears `custom`, the plan (both
   the controller's and the one shown) and the marks, counts a choice, and calls `replan`.
 - **`pick_with`** takes the claim exactly as `pick_file_with` does (under `with`, refused when
   busy or when a dialog is open), runs `open` in a thread holding a `PickerClaim`, calls `then`
-  if a file came back, and gives the claim back as `pick_file_with` does.
+  if a value came back (one file, or several), and gives the claim back as `pick_file_with` does.
 - `Shared::custom` is `None` in `Controller::idle` and cleared in `drop_unit`. `device_view`
   fills the three new fields from `u.unit_id`, `u.board()` and `u.dev.flash_id()`.
 - `with_unit`, `plan_custom`, `drop_custom`, `pick_with`, `alert` and `repaint` each carry
@@ -1145,8 +1178,8 @@ is `plan_custom`, the review, and `confirm`.
 - Added: `src/ui/pages.rs` and the nine room files under `src/ui/`.
 - Changed: `src/ui.rs` (as listed, about 45 lines); `src/controller.rs` (as listed).
 - Not touched: `src/ui/graphics.rs`; `mod accessibility_tests` and `mod picker_tests` (new tests
-  go in new test modules); `confirm`, `work_if`, `scan_loop` and `connect_now` in
-  `src/controller.rs`; `src/ops.rs`; `src/cli.rs`; `Cargo.toml`.
+  go in new test modules); `work_if`, `scan_loop` and `connect_now` in
+  `src/controller.rs`, and `confirm` but for running `after`; `src/ops.rs`; `src/cli.rs`; `Cargo.toml`.
 
 ### Tests first
 Tests build a controller with `Controller::idle(egui::Context::default())`, never `new`. A frame
@@ -1181,6 +1214,8 @@ In `src/controller.rs`, a new `mod seam_tests`:
   one-sector `Plan::new` gives a snapshot whose plan is a ready write of 1 sector, one mark, and
   `custom` set; `publish(None, Err(Refused))` gives a refused plan, the alert, and no `custom`.
 - `a_custom_plan_without_a_unit_is_refused_and_f_is_not_called`.
+- `a_dropped_custom_plan_drops_its_after_unrun`: a hook put in the controller's field is dropped
+  without running by `drop_custom()`, and by `publish(None, ..)`.
 - `a_dropped_custom_plan_is_gone`: after `publish(Some(..), Ok(plan))`, `drop_custom()` leaves no
   plan, no marks and no `custom`, and `confirm()` then writes nothing.
 - `a_pages_file_dialog_takes_the_same_claim`: while `pick_with`'s `open` waits, `snapshot()` shows
@@ -1255,7 +1290,11 @@ pub fn open_unit(o: &UnitOptions, out: &mut Out)
 pub fn attach<F: Flash>(s: &mut Session<F>, board: Option<&str>,
                         recorder: Option<crate::store::Recorder>) -> Result<(), Error>;
 
-/// Shows the plan and writes it through `Session::apply` once confirmed. False: declined.
+/// Shows the plan and asks for `word`, which `yes` answers. True: write it. Writes nothing.
+pub fn ask_plan<F: Flash>(s: &Session<F>, plan: &Plan, word: &str, yes: bool, out: &mut Out)
+    -> Result<bool, Error>;
+
+/// `ask_plan` with the word `yes`, then `Session::apply`. False: declined.
 pub fn apply_plan<F: Flash>(s: &mut Session<F>, plan: &Plan, yes: bool, out: &mut Out)
     -> Result<bool, Error>;
 
@@ -1270,10 +1309,16 @@ pub fn plan_json(plan: &Plan) -> Json;
   only function of this task that reaches a unit, and no test calls it.
 - `attach`: an unknown `--board` is `Refused("unknown board X")` as in `main`; then
   `s.recorder = recorder; s.record("first read"); s.show_on_unit();`.
-- `apply_plan` without `--json` is `super::confirm_and_apply(s, plan, yes)`: the same words and
-  the same typed `yes`. With `--json`: without `yes` it is `Refused("with --json a write needs
-  --yes: there is no one to ask")` before anything else; else it emits `plan_json(plan)`, and if
-  the plan has sectors calls `s.apply` with its log lines to `out.note`, and returns true.
+- `ask_plan` without `--json` prints what `super::confirm_and_apply` prints before its write, in
+  the same words: the plan, its warnings, then, when the plan has sectors and `yes` is false,
+  `Type "{word}" to write: `; any other answer prints `Nothing written.` and gives false. A plan
+  with no sectors gives true and asks nothing. A caller whose question `--yes` must not answer
+  passes `yes` false. With `--json`: without `yes` it is `Refused("with --json a write needs
+  --yes: there is no one to ask")` before anything else; else it emits `plan_json(plan)` and
+  gives true.
+- `apply_plan` calls `ask_plan` with `"yes"`; when that is true and the plan has sectors it calls
+  `s.apply`, with the progress line of `confirm_and_apply`, or with `--json` with the log lines to
+  `out.note`. It returns what `ask_plan` returned.
 - `plan_json`: `runs` are `Plan::runs()` (end not included).
 - `cli::main` is not changed: the old commands keep their own lines.
 
@@ -1299,8 +1344,10 @@ em dashes, every name checked against the code as it stands. Its sections:
    `MFLASHER_HISTORY=0`, and that a lane may call `Session::record` with a reason of its own.
 5. **A command.** `Command`, the rule that the first word chooses, `Args` (options first, then
    plain arguments, then `done`, all before acting), `Out` and the `--json` form (only JSON on
-   standard output, one object a line; people's text on standard error; exit code 0 or 1),
-   `UnitOptions`, `open_unit`, `apply_plan`. A room may hold several commands.
+   standard output, one object a line; people's text on standard error; exit code 0, 1, or what
+   `set_exit` gave),
+   `UnitOptions`, `open_unit`, `ask_plan`, `apply_plan`, `Args::rest`, `Out::set_exit`. A room
+   may hold several commands.
 6. **A page.** `Page`, `PageCtx`, `CONTENT`, that a page file uses `super::` for the painter, the
    colours and the `accessible_*` controls and passes `ControlState { enabled: cx.active,
    exposed: !cx.modal }`, that every control it draws is an accessible one, and how it works in
@@ -1341,10 +1388,15 @@ other feature, and change no existing line. `Cargo.lock` is updated by the build
 the change. A crate that cannot be added as listed (the version does not exist, it does not build
 on this system) is not replaced by another: leave it out and say so in the report.
 
+Also from `crates.md`: each crate's licence is added to the notices the packages ship, where the
+others are listed; the release binary's size is measured before and after and both figures are
+written into `seams.md`; and `sigstore-verify` is kept only if it resolves and builds on the three
+platforms of CI. If it does not, it is left out, `seams.md` says so, and H6 stays unbuilt.
+
 ### Files
 - Added: `src/cli/unit.rs`, `docs/roadmap/seams.md`.
 - Changed: `src/cli.rs` (one `mod` line), `docs/development.md` (four table rows), `Cargo.toml`
-  and `Cargo.lock` (the crates).
+  and `Cargo.lock` (the crates), and the files that hold the licence notices the packages ship.
 - Not touched: `cli::main`; the room files (they are empty in the commit); `src/ops.rs`;
   `src/controller.rs`; `src/ui.rs`; `.github/workflows/build.yml`.
 
@@ -1361,12 +1413,15 @@ In `src/cli/unit.rs`, with sessions from `crate::tests::fm1_session` and `Out::c
 - `a_plan_is_written_through_the_session_and_reported`: with `--json` and `yes`, the fake flash
   holds the target, the recovery backup exists, and "out" has one line, the plan's JSON, with
   the right count of sectors and its runs.
+- `asking_writes_nothing`: `ask_plan` with `--json` and `yes` is true, and the fake flash is
+  untouched.
 - `nothing_to_write_writes_nothing`: a plan with no sectors emits its JSON and programs nothing.
 
 ### Done when
 - The tests above pass and `cargo test --release` is green, with the crates added and with no
   new warning. `cargo build --release` succeeds with default features, and once with each new
   feature `crates.md` names.
+- The notices name each new licence, and `seams.md` has the binary's size before and after.
 - `seams.md` names nothing that is not in the code: every type, function and path in it was
   looked up. Its example compiled as written (say so in the report, with the command run).
 - The room files are empty in the commit, as F4 and F5 left them.

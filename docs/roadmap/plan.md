@@ -71,7 +71,18 @@ So `DataDir::standard().backups()` is always `default_backup_dir()`, with and wi
 **2. Visibility, nothing else.** In `src/ops.rs`: `write_synced`, `sync_dir`, `give_to_sudo_user`
 and `json_text` become `pub(crate)`. In `src/tests.rs`: `session`, `session_with`, `apply`,
 `fm1_016_image`, `image_016`, `image_016_vm`, `image_016_with`, `package`, `package_with`,
-`package_files`, `fm1_session`, `own` and `one_sector_change` become `pub(crate)`. No body changes.
+`package_files`, `fm1_session`, `own`, `one_sector_change`, `image_with_usr`, `with_boot_area`,
+`set_config_crc`, `stock_boot`, `older_size` and `with_version` become `pub(crate)`, and in
+`src/sectormap.rs` so does `region_of`. No body changes.
+
+Also in `src/ops.rs`, `Plan` gains one field, set to empty by `Plan::new`, whose signature does
+not change. Lane P sets it and lane V reads it:
+
+```rust
+    /// The factory ranges this change means to write: empty unless the planner says so.
+    #[allow(dead_code)] // read by pre-flight (lane V)
+    pub factory: Vec<(usize, usize)>,
+```
 
 **3. The rooms.** Nine new files, each holding two doc lines and no code, and `main.rs` lists them
 (with `paths` and `store`) in its alphabetical module list:
@@ -213,9 +224,10 @@ Decisions:
 ### Files
 - Added: `src/paths.rs`, `src/store.rs`, and the nine room files of the table above.
 - Changed: `src/main.rs` (eleven `mod` lines), `src/cli.rs` (`default_backup_dir`: the three
-  lines), `src/ops.rs` (four functions `pub(crate)`), `src/tests.rs` (thirteen functions
-  `pub(crate)`).
-- Not touched: `Session`, `Plan` and every other body in `src/ops.rs`; `src/controller.rs`;
+  lines), `src/ops.rs` (four functions `pub(crate)`, the field of `Plan`), `src/tests.rs`
+  (nineteen functions `pub(crate)`), `src/sectormap.rs` (`region_of` `pub(crate)`).
+- Not touched: `Session` and every body in `src/ops.rs` but the new field of `Plan` and its
+  empty value in `Plan::new`; `src/controller.rs`;
   `src/ui.rs`; `Cargo.toml`.
 
 ### Tests first
@@ -226,6 +238,9 @@ In `src/paths.rs`:
   `crate::cli::default_backup_dir()`.
 - `an_empty_override_is_no_override`: `data_override` of None and of an empty value is None, of a
   path is that path. (The environment is never changed by a test.)
+
+In `src/ops.rs`:
+- `a_new_plan_writes_no_factory_data`: `factory` of a plan made by `Plan::new` is empty.
 
 In `src/store.rs`:
 - `a_snapshot_names_256_sectors_and_the_image`: for `crate::tests::fm1_016_image()`, 256 hashes,
@@ -248,8 +263,8 @@ In `src/store.rs`:
 ### Done when
 - The tests above pass and `cargo test --release` is green.
 - `cargo build --release` gives no warning it did not give before.
-- The diff of `src/cli.rs`, `src/ops.rs` and `src/tests.rs` is the three lines and the visibility
-  words, nothing else.
+- The diff of `src/cli.rs`, `src/ops.rs`, `src/sectormap.rs` and `src/tests.rs` is the three
+  lines, the field of `Plan` with its empty value, and the visibility words, nothing else.
 
 ### Not in this task
 Any file on disk (F2). Pruning, import, and the session's hook (F3). The command and page rooms
@@ -539,6 +554,8 @@ impl Recorder {
     pub fn standard(say: impl Fn(String) + Send + 'static) -> Option<Recorder>;
     /// Queues a snapshot of `image` as it is now and returns at once. It cannot fail.
     pub fn record(&self, image: &[u8], origin: Origin);
+    /// (unit key, id) of the snapshot last kept. None before the first, and after a failure.
+    pub fn last(&self) -> Option<(String, String)>;
 }
 /// Waits until every snapshot queued in this program is done, at most `limit`. False: it is not.
 pub fn settle(limit: std::time::Duration) -> bool;
@@ -551,6 +568,8 @@ pub fn settle(limit: std::time::Duration) -> bool;
   tried again for the next job), calls `put_at`, and on any error calls `say(format!("History not
   kept: {e}"))`. Then it lowers the count and wakes `settle`. It never panics: no `unwrap` on a
   lock or a channel (`if let Ok(..)`), as the file's rule says.
+- The thread sets what `last` gives after each `put_at`, also when `Put::new` is false, to the
+  snapshot's `unit_key` and `id`, and to None after a failure. Every clone reads the same value.
 - If the thread cannot be started, `new` says `History not kept: cannot start its thread: E` once
   and returns a recorder whose `record` does nothing.
 - `standard` returns None when the environment variable `MFLASHER_HISTORY` is `0`, and always
@@ -621,12 +640,12 @@ All in `src/store.rs`, in temporary folders, with sessions from `crate::tests::f
 - `a_session_records_the_first_read_and_each_verified_write`: a recorder on a temporary root;
   `record("first read")`, then `apply` of `one_sector_change`; after `settle` the unit lists two
   snapshots, reasons `first read` and `after: test`, and the second reads back as the fake
-  flash's memory. `say` was never called.
+  flash's memory. `say` was never called. `last` names the second.
 - `a_write_that_does_not_verify_records_nothing`: `fail_writes = usize::MAX`; `apply` is refused
   as before and one snapshot is listed.
 - `a_store_that_cannot_be_written_never_stops_a_write`: the recorder's root is a file; `apply`
   returns `Ok`, the fake flash holds the target, the recovery backup is where `recovery_path`
-  says, and `say` got a line starting `History not kept: ` for each snapshot.
+  says, and `say` got a line starting `History not kept: ` for each snapshot, and `last` is None.
 - `a_store_that_is_held_never_delays_a_write`: the test holds `File::lock` on `<root>/lock`;
   `apply` returns `Ok` while it is held and `settle(100 ms)` is false; after the lock is let go,
   `settle` is true and the snapshot is listed.
@@ -709,7 +728,8 @@ pub fn help() -> String;
 /// Runs the table's command if the first argument names one. None: it does not, and the caller
 /// goes on as before.
 pub fn dispatch(args: &[String]) -> Option<i32>;
-/// Runs one command with what follows its name: 0, or 1 after `out.fail`.
+/// Runs one command with what follows its name: 0 or the code of `Out::set_exit`, or 1 after
+/// `out.fail`.
 pub fn run_command(cmd: &Command, rest: Vec<String>, out: &mut Out) -> i32;
 ```
 
@@ -717,8 +737,8 @@ pub fn run_command(cmd: &Command, rest: Vec<String>, out: &mut Out) -> i32;
   `m-flasher --yes history` and every other line go to `cli::main` exactly as today.
 - `run_command`: makes `Args::new(rest, cmd.usage)`. If `--help` or `-h` is among them it prints
   `cmd.usage` to standard output and returns 0. If `--json` is among them it takes it out and
-  calls `out.set_json(true)`. Then it calls `cmd.run`; `Err(e)` goes to `out.fail(&e)` and gives
-  1. Each command calls `args.done()` itself, before it acts.
+  calls `out.set_json(true)`. Then it calls `cmd.run`; `Ok` gives the code of `Out::set_exit`,
+  0 if none was set; `Err(e)` goes to `out.fail(&e)` and gives 1. Each command calls `args.done()` itself, before it acts.
 - `help()`, when at least one command has a summary:
 
   ```text
@@ -749,6 +769,8 @@ impl Args {
     pub fn next(&mut self) -> Option<String>;
     /// As `next`; `what` says what is missing ("a snapshot's id").
     pub fn need(&mut self, what: &str) -> Result<String, Error>;
+    /// Takes out every argument left, in order, for a command that reads them itself.
+    pub fn rest(&mut self) -> Vec<String>;
     /// Refuses whatever is left.
     pub fn done(&mut self) -> Result<(), Error>;
 }
@@ -794,6 +816,8 @@ impl Out {
     /// text); with --json also `{"ok":false,"kind":"refused","error":"…"}` on standard output
     /// (kind: refused, usb or io).
     pub fn fail(&mut self, e: &Error);
+    /// The code `run_command` returns when the command returns `Ok`.
+    pub fn set_exit(&mut self, code: i32);
     /// What was captured: ("out" or "err", the line).
     pub fn lines(&self) -> &[(&'static str, String)];
 }
@@ -801,8 +825,8 @@ impl Out {
 
 The `--json` form, for every command of the table: standard output carries only JSON, one value
 a line, each an object; a command that reports once emits one line, one that runs on (watch,
-kiosk) one line an event. Everything for a person is on standard error. The exit code is 0, or 1
-after `fail`.
+kiosk) one line an event. Everything for a person is on standard error. The exit code is 0 or
+what `set_exit` gave, or 1 after `fail`.
 
 **4. The rooms.** Nine files, `src/cli/history.rs`, `cart.rs`, `hub.rs`, `preflight.rs`,
 `twin.rs`, `watch.rs`, `mcp.rs`, `paper.rs`, `kiosk.rs`, each:
@@ -857,6 +881,8 @@ calls `done`, then `say`s the name and `emit`s `{"name":…,"loud":…}`):
 - `a_failing_command_gives_1_and_says_so_as_json`: `sample` with no name gives 1; with `--json`
   "out" has `{"ok":false,"kind":"refused","error":"missing a name…"}` and "err" has the
   `Refused:` line.
+- `an_exit_code_set_by_a_command_is_returned_on_ok`: a command that calls `set_exit(3)` and
+  returns `Ok` gives 3; one that then returns `Err` gives 1.
 - `help_for_a_command_prints_its_usage_and_runs_nothing`.
 - `help_lists_only_commands_with_a_summary`.
 - `table_names_are_unique_and_shadow_no_old_command`: over the real `ROOMS`: no name twice, none
@@ -864,8 +890,8 @@ calls `done`, then `say`s the name and `emit`s `{"name":…,"loud":…}`):
   here says a real room is empty.)
 
 In `src/cli/args.rs`:
-- `options_are_taken_out_and_the_rest_is_refused`: `flag`, `value`, `values`, `next`, `need` and
-  `done`, with each refusal word for word and the usage text after it.
+- `options_are_taken_out_and_the_rest_is_refused`: `flag`, `value`, `values`, `next`, `need`,
+  `rest` and `done`, with each refusal word for word and the usage text after it.
 
 In `src/cli/out.rs`:
 - `json_is_one_line_with_everything_escaped`: a quote, a backslash, a newline, a tab, the
@@ -1106,16 +1132,18 @@ impl Controller {
     /// Plans a page's own change on the connected unit in a background thread. The plan, or its
     /// refusal, is shown as any other and written only by `confirm`, after the review. `what` is
     /// the LCD's and the review's line for it ("ROLL BACK TO 20261222-133052").
+    /// `after`, if given, is kept with the plan and run by `confirm` once `apply` returns `Ok`.
     pub fn plan_custom(&self, what: String,
-                       f: impl FnOnce(&Unit) -> Result<Plan, Error> + Send + 'static);
+                       f: impl FnOnce(&Unit) -> Result<Plan, Error> + Send + 'static,
+                       after: Option<Box<dyn FnOnce(&Unit, &Controller) + Send>>);
     /// Forgets a plan made by `plan_custom` (its page was left): the selected operation is
     /// planned again. Nothing while work is running.
     pub fn drop_custom(&self);
     /// Opens a file dialog of a page's own in a thread, under the same claim as the panel's:
     /// one dialog at a time, none during work, and no write while one is open. `then` gets the
     /// file, if one was chosen, before the claim is given back.
-    pub fn pick_with(&self, open: impl FnOnce() -> Option<PathBuf> + Send + 'static,
-                     then: impl FnOnce(&Controller, PathBuf) + Send + 'static);
+    pub fn pick_with<T: Send + 'static>(&self, open: impl FnOnce() -> Option<T> + Send + 'static,
+                     then: impl FnOnce(&Controller, T) + Send + 'static);
     /// Shows an alert, as a failed work does.
     pub fn alert(&self, kind: AlertKind, text: String);
     /// Asks for a repaint (a page's own thread changed what the page shows).
@@ -1134,11 +1162,16 @@ impl Controller {
   `Error::Refused("no unit connected")` without calling `f` when there is none; and ends with
   `publish(Some(what), result)`. So `confirm`'s rule holds for it unchanged: a choice made after
   the plan means it is not written.
+- **`after`**: kept in a field of the controller beside the plan, set by `plan_custom` once its
+  plan is published. `confirm` takes it and runs it when its `apply` returned `Ok`, with the unit
+  still locked (so it never calls `with_unit`). A failed write keeps it, as it keeps the plan.
+  `publish` of another plan, `drop_custom` and `drop_unit` drop it unrun. This is the one change
+  to `confirm`.
 - **`drop_custom`**: if `custom` is set and nothing is busy, it clears `custom`, the plan (both
   the controller's and the one shown) and the marks, counts a choice, and calls `replan`.
 - **`pick_with`** takes the claim exactly as `pick_file_with` does (under `with`, refused when
   busy or when a dialog is open), runs `open` in a thread holding a `PickerClaim`, calls `then`
-  if a file came back, and gives the claim back as `pick_file_with` does.
+  if a value came back (one file, or several), and gives the claim back as `pick_file_with` does.
 - `Shared::custom` is `None` in `Controller::idle` and cleared in `drop_unit`. `device_view`
   fills the three new fields from `u.unit_id`, `u.board()` and `u.dev.flash_id()`.
 - `with_unit`, `plan_custom`, `drop_custom`, `pick_with`, `alert` and `repaint` each carry
@@ -1152,8 +1185,8 @@ is `plan_custom`, the review, and `confirm`.
 - Added: `src/ui/pages.rs` and the nine room files under `src/ui/`.
 - Changed: `src/ui.rs` (as listed, about 45 lines); `src/controller.rs` (as listed).
 - Not touched: `src/ui/graphics.rs`; `mod accessibility_tests` and `mod picker_tests` (new tests
-  go in new test modules); `confirm`, `work_if`, `scan_loop` and `connect_now` in
-  `src/controller.rs`; `src/ops.rs`; `src/cli.rs`; `Cargo.toml`.
+  go in new test modules); `work_if`, `scan_loop` and `connect_now` in
+  `src/controller.rs`, and `confirm` but for running `after`; `src/ops.rs`; `src/cli.rs`; `Cargo.toml`.
 
 ### Tests first
 Tests build a controller with `Controller::idle(egui::Context::default())`, never `new`. A frame
@@ -1188,6 +1221,8 @@ In `src/controller.rs`, a new `mod seam_tests`:
   one-sector `Plan::new` gives a snapshot whose plan is a ready write of 1 sector, one mark, and
   `custom` set; `publish(None, Err(Refused))` gives a refused plan, the alert, and no `custom`.
 - `a_custom_plan_without_a_unit_is_refused_and_f_is_not_called`.
+- `a_dropped_custom_plan_drops_its_after_unrun`: a hook put in the controller's field is dropped
+  without running by `drop_custom()`, and by `publish(None, ..)`.
 - `a_dropped_custom_plan_is_gone`: after `publish(Some(..), Ok(plan))`, `drop_custom()` leaves no
   plan, no marks and no `custom`, and `confirm()` then writes nothing.
 - `a_pages_file_dialog_takes_the_same_claim`: while `pick_with`'s `open` waits, `snapshot()` shows
@@ -1262,7 +1297,11 @@ pub fn open_unit(o: &UnitOptions, out: &mut Out)
 pub fn attach<F: Flash>(s: &mut Session<F>, board: Option<&str>,
                         recorder: Option<crate::store::Recorder>) -> Result<(), Error>;
 
-/// Shows the plan and writes it through `Session::apply` once confirmed. False: declined.
+/// Shows the plan and asks for `word`, which `yes` answers. True: write it. Writes nothing.
+pub fn ask_plan<F: Flash>(s: &Session<F>, plan: &Plan, word: &str, yes: bool, out: &mut Out)
+    -> Result<bool, Error>;
+
+/// `ask_plan` with the word `yes`, then `Session::apply`. False: declined.
 pub fn apply_plan<F: Flash>(s: &mut Session<F>, plan: &Plan, yes: bool, out: &mut Out)
     -> Result<bool, Error>;
 
@@ -1277,10 +1316,16 @@ pub fn plan_json(plan: &Plan) -> Json;
   only function of this task that reaches a unit, and no test calls it.
 - `attach`: an unknown `--board` is `Refused("unknown board X")` as in `main`; then
   `s.recorder = recorder; s.record("first read"); s.show_on_unit();`.
-- `apply_plan` without `--json` is `super::confirm_and_apply(s, plan, yes)`: the same words and
-  the same typed `yes`. With `--json`: without `yes` it is `Refused("with --json a write needs
-  --yes: there is no one to ask")` before anything else; else it emits `plan_json(plan)`, and if
-  the plan has sectors calls `s.apply` with its log lines to `out.note`, and returns true.
+- `ask_plan` without `--json` prints what `super::confirm_and_apply` prints before its write, in
+  the same words: the plan, its warnings, then, when the plan has sectors and `yes` is false,
+  `Type "{word}" to write: `; any other answer prints `Nothing written.` and gives false. A plan
+  with no sectors gives true and asks nothing. A caller whose question `--yes` must not answer
+  passes `yes` false. With `--json`: without `yes` it is `Refused("with --json a write needs
+  --yes: there is no one to ask")` before anything else; else it emits `plan_json(plan)` and
+  gives true.
+- `apply_plan` calls `ask_plan` with `"yes"`; when that is true and the plan has sectors it calls
+  `s.apply`, with the progress line of `confirm_and_apply`, or with `--json` with the log lines to
+  `out.note`. It returns what `ask_plan` returned.
 - `plan_json`: `runs` are `Plan::runs()` (end not included).
 - `cli::main` is not changed: the old commands keep their own lines.
 
@@ -1306,8 +1351,10 @@ em dashes, every name checked against the code as it stands. Its sections:
    `MFLASHER_HISTORY=0`, and that a lane may call `Session::record` with a reason of its own.
 5. **A command.** `Command`, the rule that the first word chooses, `Args` (options first, then
    plain arguments, then `done`, all before acting), `Out` and the `--json` form (only JSON on
-   standard output, one object a line; people's text on standard error; exit code 0 or 1),
-   `UnitOptions`, `open_unit`, `apply_plan`. A room may hold several commands.
+   standard output, one object a line; people's text on standard error; exit code 0, 1, or what
+   `set_exit` gave),
+   `UnitOptions`, `open_unit`, `ask_plan`, `apply_plan`, `Args::rest`, `Out::set_exit`. A room
+   may hold several commands.
 6. **A page.** `Page`, `PageCtx`, `CONTENT`, that a page file uses `super::` for the painter, the
    colours and the `accessible_*` controls and passes `ControlState { enabled: cx.active,
    exposed: !cx.modal }`, that every control it draws is an accessible one, and how it works in
@@ -1348,10 +1395,15 @@ other feature, and change no existing line. `Cargo.lock` is updated by the build
 the change. A crate that cannot be added as listed (the version does not exist, it does not build
 on this system) is not replaced by another: leave it out and say so in the report.
 
+Also from `crates.md`: each crate's licence is added to the notices the packages ship, where the
+others are listed; the release binary's size is measured before and after and both figures are
+written into `seams.md`; and `sigstore-verify` is kept only if it resolves and builds on the three
+platforms of CI. If it does not, it is left out, `seams.md` says so, and H6 stays unbuilt.
+
 ### Files
 - Added: `src/cli/unit.rs`, `docs/roadmap/seams.md`.
 - Changed: `src/cli.rs` (one `mod` line), `docs/development.md` (four table rows), `Cargo.toml`
-  and `Cargo.lock` (the crates).
+  and `Cargo.lock` (the crates), and the files that hold the licence notices the packages ship.
 - Not touched: `cli::main`; the room files (they are empty in the commit); `src/ops.rs`;
   `src/controller.rs`; `src/ui.rs`; `.github/workflows/build.yml`.
 
@@ -1368,12 +1420,15 @@ In `src/cli/unit.rs`, with sessions from `crate::tests::fm1_session` and `Out::c
 - `a_plan_is_written_through_the_session_and_reported`: with `--json` and `yes`, the fake flash
   holds the target, the recovery backup exists, and "out" has one line, the plan's JSON, with
   the right count of sectors and its runs.
+- `asking_writes_nothing`: `ask_plan` with `--json` and `yes` is true, and the fake flash is
+  untouched.
 - `nothing_to_write_writes_nothing`: a plan with no sectors emits its JSON and programs nothing.
 
 ### Done when
 - The tests above pass and `cargo test --release` is green, with the crates added and with no
   new warning. `cargo build --release` succeeds with default features, and once with each new
   feature `crates.md` names.
+- The notices name each new licence, and `seams.md` has the binary's size before and after.
 - `seams.md` names nothing that is not in the code: every type, function and path in it was
   looked up. Its example compiled as written (say so in the report, with the command run).
 - The room files are empty in the commit, as F4 and F5 left them.
@@ -1415,32 +1470,34 @@ the store. The commands, the page and lane C build on it.
 ### Behaviour
 **The store, as this brief writes it.** `seams.md` has the real names. Where it differs, its
 names win and the meaning below stays.
-- `Store`: the open sector store. `Store::list()` gives every snapshot, `Store::image(id)` an
-  image with every sector checked, `Store::put(image, unit_id, model, firmware, why, time)` keeps
-  one.
-- `Snapshot`: one manifest. This lane reads `id` (text), `unit_id` (`Option`, the 16 hex digits
-  `Session::unit_id` holds), `model` (a `Board::key`, or other text when the model was not known),
-  `firmware` (the session's `analysis.firmware_text` at the time, so `partial` after an
-  interrupted write), `why`, `time` (seconds since 1970, UTC), `sectors` (256 SHA-256 hashes,
-  sector 0 first), `sha256` (of the whole image), `pinned`, `label`.
-- `why` has four kinds: the hook's first read, the hook's write that verified (with the plan's
-  title), a backup file taken in (with its file name), and an image another lane keeps (with
-  that lane's text). If the store's `why` is plain text, the hook's two texts are the ones
-  `seams.md` gives, a taken-in backup's begins `backup ` and a kept image's begins `kept `.
+- `Store`: the open sector store. `Store::units()` gives the unit keys and
+  `Store::list(unit_key)` a unit's snapshots, `Store::read(unit_key, id)` an image with every
+  sector checked, `Store::put_at(image, &Origin, time)` keeps one.
+- `Snapshot`: one manifest. This lane reads `id` (text), `unit_key`, `origin.unit` (`Option`, the
+  16 hex digits `Session::unit_id` holds), `origin.model` (`Option`: a `Board::key`; none when
+  the model was not known, shown as `unknown`), `origin.firmware` (the session's
+  `analysis.firmware_text` at the time, so `partial` after an interrupted write),
+  `origin.reason`, `time` (milliseconds since 1970, UTC), `sectors` (256 SHA-256 hashes, sector
+  0 first), `image` (the SHA-256 of the whole image), `pinned`, `label` (empty for none).
+- `origin.reason` is text and tells four kinds apart: the hook's first read (`first read`), the
+  hook's write that verified (`after: ` and the plan's title), a backup file taken in (begins
+  `imported: `, then the file name; the store's own `import` writes the same), and an image
+  another lane keeps (begins `kept `, then that lane's text).
 
 **Kinds.** In `src/history.rs`:
 - `pub enum Kind { Read, Written, Import, Kept }` and `pub fn kind_of(s: &Snapshot) -> Kind`, the
-  one function that reads the store's `why`.
+  one function that reads the store's `origin.reason`.
 - `pub fn is_state(s) -> bool`: `Read`, `Written` or `Import`. Only a state is a point of a
   unit's history. A kept image never is: another lane may keep an image that no unit ever held
   (boot area blank, say), and it must not become something to roll back to.
 - `pub fn is_automatic(s) -> bool`: `Read` or `Written`.
-- `pub fn is_partial(s) -> bool`: `s.firmware == "partial"`, the word `Session::mark_partial`
+- `pub fn is_partial(s) -> bool`: `s.origin.firmware == "partial"`, the word `Session::mark_partial`
   sets and a backup's `.json` then carries.
 - `pub fn why_text(s) -> String`: `as read`, `after: {plan title}`, `backup {file name}`, or the
   kept image's own text.
 - `pub fn short(id: &str) -> &str`: its first 8 characters (all of it when shorter).
-- `pub fn secs(s: &Snapshot) -> u64`: the one place that turns the store's time into seconds.
+- `pub fn secs(s: &Snapshot) -> u64`: the one place that turns the store's time into seconds
+  (`time / 1000`).
   `pub fn when(secs) -> String` is local time as `%Y-%m-%d %H:%M`, `pub fn stamp(secs)` local
   time as `%Y%m%d-%H%M%S` (a backup's own stamp), `pub fn rfc3339(secs)` UTC with a `Z`.
 
@@ -1469,7 +1526,7 @@ Rules, in this order:
   by `(secs, id)`. `Timeline::newest()`, `Timeline::model()` (of the newest),
   `Timeline::points() -> Vec<Point<'_>>`, `Timeline::point_of(id) -> Option<Point<'_>>`.
 - `pub struct Point<'a> { pub snapshots: Vec<&'a Snapshot> }`: the states in a row that hold the
-  same image (equal `sha256`), oldest first. A unit read again unchanged is one point, not many.
+  same image (equal `image`), oldest first. A unit read again unchanged is one point, not many.
   `first()`, `id()` (of the first), `time()` (of the first), `last_seen()` (time of the last),
   `seen()` (how many), `pinned()` (any of them), `label()` (the first that has one).
 - `pub struct History { pub units: Vec<Timeline>, pub kept: Vec<Snapshot> }`. `units` holds
@@ -1594,7 +1651,7 @@ rule for what the history keeps by default exists as one tested function.
 store.
 - `pub struct About<'a> { pub unit_id: Option<&'a str>, pub model: &'a str, pub firmware: &'a str, pub why: &'a str }`.
 - `pub fn store_image(store: &Store, image: &[u8], about: &About) -> Result<Snapshot, Error>`:
-  keeps the image as a kept image (`Kind::Kept`, `why` as given, the time now). Refuses `not a
+  keeps the image as a kept image (`Kind::Kept`, reason `kept {why}`, the time now). Refuses `not a
   full image: {n} bytes, {FLASH_SIZE} expected`. A kept image is in no unit's timeline, is never
   rolled back to and is never dropped by retention.
 - `pub fn fetch_image(store: &Store, id: &str) -> Result<Vec<u8>, Error>`: the image of any
@@ -1619,7 +1676,8 @@ store.
      (the earlier one when a clock change makes it two); when there is none, or it is a time
      the clock skipped, the file's modified time.
   5. `Already(id)` when the history has a state with the same image SHA-256 and the same time.
-  6. Else `Store::put` as `Kind::Import` with the file's name, under that time: the point sits
+  6. Else `Store::put_at` with reason `imported: {file name}` (`Kind::Import`), under that time
+     in milliseconds: the point sits
      in the timeline where the backup was made, not at today. A store failure is
      `Skipped("cannot keep it: {e}")`.
 - `pub fn import_folder(store: &Store, dir: &Path) -> Result<Vec<(PathBuf, Taken)>, Error>`: every
@@ -1714,7 +1772,8 @@ point and a backup file, by region. Both have a `--json` form. Neither opens a u
 - `src/ops.rs`: `check_backup_file`, `Error`.
 
 ### Behaviour
-The rooms are `src/cli/history.rs` and `src/cli/diff.rs`. Each holds one function that takes the
+The room is `src/cli/history.rs`. It declares `mod diff;` (`src/cli/history/diff.rs`) and its
+`COMMANDS` holds `history` and `diff`. Each of the two files holds one function that takes the
 store, its arguments and a sink for its lines (`&mut dyn FnMut(String)`), so a test can run it;
 how the table calls it is in `seams.md`. A refusal is an `Error::Refused` with the words below.
 
@@ -1784,7 +1843,8 @@ m-flasher diff A B [--json]
   `region` is `Region::name`.
 
 ### Files
-- Changed: `src/cli/history.rs`, `src/cli/diff.rs` (the rooms), `src/history.rs` (`clean_label`,
+- Added: `src/cli/history/diff.rs`.
+- Changed: `src/cli/history.rs` (the room), `src/history.rs` (`clean_label`,
   `pin`, `label`).
 - Not touched: the command table and the foundation's other files in `src/cli/`, `src/ops.rs`,
   `src/store.rs`, `src/main.rs`.
@@ -1809,7 +1869,7 @@ is parsed with `serde_json` and read by field.
 
 ### Done when
 The tests above pass and `cargo test --release` is green. `src/cli/history.rs` and
-`src/cli/diff.rs` do not name `find_devices`, `Device`, `Connection` or `Session`: the two
+`src/cli/history/diff.rs` do not name `find_devices`, `Device`, `Connection` or `Session`: the two
 commands work with no unit and never open one.
 
 ### Not in this task
@@ -1830,7 +1890,7 @@ A command that drops a single snapshot by hand.
 `m-flasher rollback` puts a unit back to a point of its own history. The plan comes from
 `Session::plan_restore` and is written by `Session::apply`, so every restore rule holds and only
 the sectors that differ are written. `history export` writes a point out as an ordinary backup
-pair, which is also how the window will hand a point to its restore (T6).
+pair.
 
 ### Read first
 - `docs/roadmap/SPEC.md` (rules 1 to 3), `docs/roadmap/seams.md`: how a command gets a session
@@ -1872,12 +1932,13 @@ pair, which is also how the window will hand a point to its restore (T6).
      out`. This is stricter than `restore`, on purpose.
   4. `fetch_image(store, &target.id)`. The store checks every sector; its error is returned and
      nothing is planned.
-  5. `s.plan_restore(&image, target.unit_id.as_deref(), keep_bootloader)?`. Its refusals (another
+  5. `s.plan_restore(&image, target.origin.unit.as_deref(), keep_bootloader)?`. Its refusals (another
      model), its allowed ranges, notes and warnings stand as they are. Nothing of it is removed.
   6. `plan.title = format!("Restore the unit as it was on {}", when(secs(target)))`. It must
      begin with `Restore`: `Session::apply` picks the unit's own screen text from the start of
      the title, and any other start shows BOOTLOADER on the unit.
-  7. `facts(&image, &target.model, &s.flash, board key or "unknown")`.
+  7. `facts(&image, target.origin.model.as_deref().unwrap_or("unknown"), &s.flash, board key or
+     "unknown")`.
   8. At the front of `plan.notes`: `Against the unit as it is now: {facts.diff.sentence()}`.
   9. When the plan writes a sector below `BOOT_AREA` and `facts.boot` is some, a note: `The
      bootloader differs too: this puts back the point's ({point's}). To keep this unit's
@@ -1900,7 +1961,8 @@ pair, which is also how the window will hand a point to its restore (T6).
 - `pub fn previous<'a>(t: &'a Timeline, now: &[u8]) -> Option<&'a Snapshot>`: the first snapshot
   of the newest point that is not partial and whose image SHA-256 differs from that of `now`.
 
-**The command** (`src/cli/rollback.rs`).
+**The command** (`src/cli/history/rollback.rs`, declared in `src/cli/history.rs`; its `rollback`
+goes into that file's `COMMANDS` beside `history` and `diff`).
 ```text
 m-flasher rollback ID|previous [--keep-bootloader] [--yes] [--restart] [--json]
 ```
@@ -1947,7 +2009,8 @@ m-flasher rollback ID|previous [--keep-bootloader] [--yes] [--restart] [--json]
 
 ### Files
 - Added: `src/history/rollback.rs`.
-- Changed: `src/cli/rollback.rs` (the room), `src/cli/history.rs` (`export`), `src/history.rs`
+- Added: `src/cli/history/rollback.rs`.
+- Changed: `src/cli/history.rs` (`export`, `mod rollback;`, the entry in `COMMANDS`), `src/history.rs`
   (declares `rollback`).
 - Not touched: `src/ops.rs` (nothing is added to `plan_restore`, and nothing but it plans the
   write), `src/store.rs`, `src/controller.rs`, `src/ui.rs`.
@@ -1979,7 +2042,7 @@ Units are `FakeFlash`, with `own` set for a unit ID. The command's function is r
 
 ### Done when
 The tests above pass and `cargo test --release` is green. `src/history/rollback.rs` and
-`src/cli/rollback.rs` name neither `erase` nor `program`. `Plan::new` is reached only through
+`src/cli/history/rollback.rs` name neither `erase` nor `program`. `Plan::new` is reached only through
 `plan_restore`.
 
 ### Not in this task
@@ -2188,23 +2251,22 @@ the track by time: points are spaced evenly.
 
 ### Goal
 The history page acts. A point can be pinned and labelled, the backups folder can be taken in,
-and the unit can be put back to the point under the scrubber. The restore goes the way a backup
-file does today: the point is staged as a backup pair, chosen as the file to restore, planned by
-`plan_restore`, shown in the review dialog and written only from there.
+and the unit can be put back to the point under the scrubber. The restore is the plan of
+`plan_rollback`, handed to the window with `plan_custom`, shown in the review dialog and written
+only from there.
 
 ### Read first
 - `docs/roadmap/SPEC.md` (rules 1 and 2), `docs/roadmap/seams.md`: how a page asks the window
   for the review of the controller's plan, the lane's folder in the data folder.
-- `src/controller.rs`: `Controller::pick_backup`, `set_keep_boot`, `confirm`, `replan_now` (its
-  `Mode::Restore` branch: the file is read, `check_backup_file`, `backup_unit_id`,
-  `plan_restore`), `Shared` (`mode`, `plan`, `keep_boot`, `busy`, `phase`, `backup_dir`,
-  `file_path`), `PlanView`, `PlanKind`, `FileKind`, `Controller::log`.
+- `src/controller.rs`: `Controller::plan_custom`, `set_keep_boot`, `confirm`, `Shared` (`custom`,
+  `plan`, `keep_boot`, `busy`, `phase`, `backup_dir`), `PlanView`, `PlanKind`,
+  `Controller::log`.
 - `src/ui.rs` or its successor: `Dialog::Review` in `App::dialogs` (what the review shows and
-  that only WRITE calls `confirm`), `review_when_planned` in `App::ui`, the primary key and its
+  that only WRITE calls `confirm`), `PageCtx::review` (F5), the primary key and its
   bolt, `checkbox`, the file field of `file_row`, `accessible_readonly_text` (a real text control
   for a screen reader).
 - `src/ui/history.rs` and `src/history/view.rs` from T5; `src/history/rollback.rs` (`facts`,
-  `export_pair`) from T4; `src/history.rs` (`pin`, `label`, `clean_label`) from T3;
+  `plan_rollback`) from T4; `src/history.rs` (`pin`, `label`, `clean_label`) from T3;
   `src/history/keep.rs` (`import_folder`, `Taken`) and `src/history/retain.rs` (`tidy`) from T2.
 
 ### Behaviour
@@ -2250,48 +2312,36 @@ not 0.
   - the point is the unit as it is, or nothing differs: `THIS IS THE UNIT AS IT IS NOW`, off;
   - a partial point: `NOT A STATE TO GO BACK TO`, off;
   - the facts not ready: `READING THE POINT…`, off;
-  - staging: `STAGING…`, off; planning: `PLANNING…`, off;
+  - planning: `PLANNING…`, off;
   - else `REVIEW & RESTORE THIS POINT`, on when the page is live and `st.phase` is `Ready`.
-- On a press the worker stages the point: `pub fn stage_restore(store: &Store, dir: &Path, s: &Snapshot) -> Result<PathBuf, Error>`
-  in `src/history/rollback.rs` removes the `.bin` and `.json` files that are directly in `dir`
-  (the lane's folder in the data folder, `history/restore`; only this function writes there),
-  then calls `export_pair` to `dir/{model}-{stamp}-{short}.bin`. The firmware text is not in the
-  name: it was read from a unit. Then the page calls `ctl.pick_backup(path)` and remembers the
-  path. Nothing in the backups folder is touched.
-- From then on, each frame (`pub fn after_staging(..) -> Next` in `src/history/view.rs`, with
-  `pub enum Next { Wait, Review, Stop }`): while the controller is busy, wait. If the mode is no
-  longer `Restore` or the restore file is no longer the staged path, stop: the user chose
-  something else. If the plan is a write that is ready, ask the window for the review and stop.
-  If it is a write with no sectors, or refused (the controller has raised its alert), stop.
+- On a press the page calls `ctl.plan_custom(what, f, None)`, `what` being `ROLL BACK TO {id}`
+  and `f` opening the store, loading the `History`, resolving the point's id and returning the
+  `plan` of `plan_rollback(unit, &store, &history, target, keep_boot)`, `keep_boot` being
+  `st.keep_boot` as it was at the press. The page remembers `what`.
+- From then on, each frame (`pub fn after_asking(..) -> Next` in `src/history/view.rs`, with
+  `pub enum Next { Wait, Review, Stop }`): while the controller is busy, wait. If `st.custom` is
+  no longer the page's `what`, stop: the user chose something else, or the plan was refused (the
+  controller has raised its alert). If the plan is a write that is ready, set `cx.review` and
+  stop, so it is asked for once. A write with no sectors: stop.
 - So what the user is shown and must confirm, in this order: on the page, the point (the
   display), what differs by region (the table), the bootloader line and the checkbox; then the
-  review dialog as it is for any restore: the line `RESTORE {file} · N SECTORS (K KiB) ·
-  {range}`, `Restore a backup: writes N sectors (K KiB): {ranges}`, `plan_restore`'s notes and
+  review dialog as it is for any write: the line `ROLL BACK TO {id} · N SECTORS (K KiB) ·
+  {range}`, `Restore the unit as it was on {when}: writes N sectors (K KiB): {ranges}`, `plan_restore`'s notes and
   warnings, the recovery backup line, `Do not unplug or switch off the unit while it writes.`,
   and the keys CANCEL and WRITE N SECTORS. Only WRITE N SECTORS writes, through
   `Controller::confirm`. The page has no write of its own and adds no way round the review.
 - After the write the hook keeps the result, the session's snapshot id changes, and the page
   loads again with the scrubber at NOW.
-- **Asking for the review.** `seams.md` says how a page does it. If it gives no way, this task
-  makes the one shared change it needs: in the window's frame function, where
-  `review_when_planned` is read, `st.mode == Mode::Bootloader` becomes `matches!(st.mode,
-  Mode::Bootloader | Mode::Restore)`, and what a page is handed gains a way to set that flag.
-  Nothing else there changes, and the hand-in says so.
 
 ### Files
 - Changed: `src/ui/history.rs`, `src/history/view.rs` (`import_words`, `restore_key`,
-  `after_staging`), `src/history/rollback.rs` (`stage_restore`).
-- Perhaps, as said above and only then: the window's frame function, for `review_when_planned`.
-- Not touched: `src/controller.rs` (the page uses `pick_backup`, `set_keep_boot`, `log` and
-  `snapshot` as they are), `src/ops.rs`, `src/store.rs`, the review dialog.
+  `after_asking`).
+- Not touched: `src/ui.rs`, `src/controller.rs` (the page uses `plan_custom`, `set_keep_boot`,
+  `log` and `snapshot` as they are), `src/ops.rs`, `src/store.rs`, the review dialog.
 
 ### Tests first
-- `a_staged_point_is_one_backup_pair_that_checks_out`: staged twice, the folder holds one `.bin`
-  and one `.json`; `check_backup_file` passes; `backup_unit_id` gives the unit.
-- `a_staged_point_plans_as_the_rollback_command_does`: `plan_restore` on the staged file gives
-  the sectors `plan_rollback` gives for the point.
-- `the_review_is_asked_for_only_for_the_staged_file`: `after_staging` while busy, with another
-  mode, with another file, with a refused plan, with an empty plan and with a ready one.
+- `the_review_is_asked_for_only_for_the_pages_own_plan`: `after_asking` while busy, with another
+  `custom`, with none, with a refused plan, with an empty plan and with a ready one.
 - `the_restore_key_says_why_it_is_off`: each state of `restore_key`.
 - `the_label_field_is_a_text_input_with_a_name`: its AccessKit role and label.
 - `taking_in_from_the_page_says_the_counts`: `import_words`.
@@ -2305,11 +2355,11 @@ dialog's WRITE key.
 ### Not in this task
 A confirmation dialog of the page's own. Restoring part of a point. Dropping a point by hand.
 Exporting a point from the page (`history export` does it). The first page's restore panel is
-unchanged; after a staged restore it shows the staged file as the chosen backup.
+unchanged.
 
 ### Hardware check
 - FM-1, two points or more. Scrub to an earlier point, press REVIEW & RESTORE THIS POINT: the
-  review opens and names RESTORE and the sector count. CANCEL: switched off and on, the unit
+  review opens and names ROLL BACK TO and the sector count. CANCEL: switched off and on, the unit
   starts as before.
 - Again, and WRITE N SECTORS: the unit's screen says RESTORE BACKUP and counts; the window says
   DONE; switched off and on, the unit runs the earlier firmware with its presets. The page has
@@ -2808,7 +2858,7 @@ A verb that is not one of these, or a missing argument, is refused with this usa
 - `list`: one line a cartridge: name, firmware, model, what it holds (the labels of its regions with held sectors, after `firmware`), `saved` or `never on a unit`, and `in a unit` when the shelf's record names it. A damaged file is listed last with its reason. An empty shelf: `No cartridges yet. cart eject keeps what a unit holds; cart new makes one from a package.`
 - `show`: the same, then the image's range, each region (label, the table's name, range, held or not), the sectors held and their size in KiB, the fingerprint, the data SHA-256, and when it holds unit data: `Holds pairings or calibration of one unit: export it to share it, do not copy the file.`
 - `layout FILE`: what a cartridge of a file would hold, without a unit and without the shelf. The file is a full image (`FLASH_SIZE` bytes: a backup), a cartridge file or a package, tried in that order. For an image the model is `--board`, else `Analysis::new(data, None, CHIP_KEY).board`, else `the model could not be identified from this image: pass --board fm1 or --board smk37`; the key is `CHIP_KEY`. It prints the five kinds with their ranges and sector counts, the regions with their labels, and for an image the unclaimed sectors that hold data. A layout that cannot be read is refused with its reason.
-- `new`: `--package` is `Cartridge::from_package(raw, CHIP_KEY, name)`; the lines about resources left out are printed. `--backup` runs `check_backup_file`, then `Cartridge::capture(data, CHIP_KEY, board, name, backup_unit_id(path), None)` with the model found as for `layout`. `--snapshot` fetches the image and its unit id from the history as `seams.md` says, then the same. Then `Shelf::add`. Exactly one source is needed: `cart new needs one of --package, --backup, --snapshot`.
+- `new`: `--package` is `Cartridge::from_package(raw, CHIP_KEY, name)`; the lines about resources left out are printed. `--backup` runs `check_backup_file`, then `Cartridge::capture(data, CHIP_KEY, board, name, backup_unit_id(path), None)` with the model found as for `layout`. `--snapshot` gets the record with `History::load` and `History::resolve(ID)` (lane T), then the image with `fetch_image` by the record's id; the unit id is the record's `origin.unit` and the model `--board`, else its `origin.model`; then the same. Then `Shelf::add`. Exactly one source is needed: `cart new needs one of --package, --backup, --snapshot`.
 - `import`, `export`: `Shelf::import`, `Shelf::export`, their notes printed. `export` ends with `Never in the file: the boot area, factory data, pairings, calibration, the unit's id.`
 - `rename`: a new method `Shelf::rename(id, new_name)`: the cartridge with the new name is added (a taken name is refused by `add`), then the old file is deleted and a line of the record that named the old id names the new one. `data_sha` does not cover the name, so the unit's record stays good.
 - `remove`: a new method `Shelf::remove(id)`: the file is moved into the folder `removed` inside the shelf's folder, under `{id}-{%Y%m%d-%H%M%S}.mcart`, and the path is printed (`Moved to {path}. Nothing was deleted.`). Nothing on the shelf is ever deleted by this program. `Shelf::list` does not look in `removed`.
@@ -3356,7 +3406,7 @@ The work is in functions the tests call, apart from the table's adapter:
 ```rust
 pub(crate) enum Action { Image(PathBuf) }
 pub(crate) struct Job { pub action: Action }
-pub(crate) struct Outcome { pub exit: i32, pub text: Vec<String>, pub json: String }
+pub(crate) struct Outcome { pub exit: i32, pub text: Vec<String>, pub json: Json }  // crate::cli::out::Json
 pub(crate) fn run_job(job: &Job) -> Result<Outcome, Error>
 ```
 
@@ -3395,12 +3445,11 @@ Verdict: passed
 ```
 
    `verdict` is `passed`, `warned` or `refused`; `refusal` is the reason or `null`; `flash` is `null`
-   when not known. Write it with the JSON writer seams.md names for commands. If it names none, write
-   it by hand with a local `json_string` that escapes the quote, the backslash and every character
-   below 0x20, as `Session::snapshot` writes a backup's `.json` by hand.
+   when not known. Build it as a `crate::cli::out::Json`; its `Display` writes the one line and
+   escapes the strings.
 
-The adapter prints `json` alone when `--json` is given and the `text` lines otherwise, both on
-standard output, and returns `exit`. An `Err` leaves by the table's own error path (exit 1). Wrong
+The adapter gives `json` to `Out::emit` when `--json` is given and the `text` lines to `Out::say`
+otherwise, both on standard output, and passes `exit` to `Out::set_exit`. An `Err` leaves by the table's own error path (exit 1). Wrong
 arguments are `Error::Refused` with the usage above.
 
 ### Files
@@ -3706,15 +3755,15 @@ already accepted, and no planner reads it. No refusal, warning or check of `plan
 `plan_firmware`, `plan_bootloader`, `Plan::new` or `Session::apply` is removed or reworded. No
 `#[allow(`.
 
-**1. `Plan` says when it writes factory data** (`src/ops.rs`). Add to `Plan`:
+**1. `Plan` says when it writes factory data** (`src/ops.rs`). `Plan` already has the field (F1):
 
 ```rust
 /// The factory ranges this change means to write: empty unless the planner says so.
-/// Pre-flight refuses a change to factory data that is not listed here.
 pub factory: Vec<(usize, usize)>,
 ```
 
-`Plan::new` keeps its signature and sets it empty. `plan_restore` ends with:
+Pre-flight reads it and refuses a change to factory data that is not listed there; its
+`#[allow(dead_code)]` goes. `Plan::new` sets it empty. `plan_restore` ends with:
 
 ```rust
 let mut plan = Plan::new("Restore a backup".into(), &self.flash, target, allowed, notes, warnings)?;
@@ -3837,10 +3886,23 @@ So every write command shows the report under the plan and its warnings, and a r
 the command as any refusal does (`Refused: ...`, exit 1) before the question, with `--yes` too.
 `confirm_and_apply` becomes `pub(crate)` for its test.
 
+The commands of the table ask through `ask_plan` in `src/cli/unit.rs` (F6), which does not call
+`confirm_and_apply`. There, after the plan is shown (with `--json`, after its line is emitted), when
+the plan has sectors and before the question or the `true`:
+
+```rust
+let report = crate::preflight::Report::for_plan(s, plan);
+for line in report.lines() {
+    out.note(line);   // standard error in both forms
+}
+report.allow()?;
+```
+
 ### Files
-- Changed: `src/preflight.rs`; `src/ops.rs` (the field on `Plan`, its initial value in `Plan::new`,
-  the last lines of `plan_restore`, the first line of `Session::apply`, the `#[allow]` removed);
-  `confirm_and_apply` in `src/cli.rs` or where seams.md says it moved.
+- Changed: `src/preflight.rs`; `src/ops.rs` (the last lines of `plan_restore`, the first line of
+  `Session::apply`, the two `#[allow]`s removed);
+  `confirm_and_apply` in `src/cli.rs` or where seams.md says it moved; `ask_plan` in
+  `src/cli/unit.rs`.
 - Not touched: `plan_firmware`, `plan_bootloader`, the rest of `plan_restore` and `Session::apply`,
   `src/formats.rs`, `src/boards.rs`, `src/controller.rs`, `src/ui.rs`, `src/ui/`, `Cargo.toml`, any
   other lane's file.
@@ -3875,6 +3937,9 @@ Units are `FakeFlash`; "nothing was written" means `dev.programmed == 0`, `dev.m
   bootloader is not changed.
 - `the_command_line_refuses_what_preflight_refuses`: `confirm_and_apply` with `yes` set and a plan
   the report refuses returns `Error::Refused` with that reason and nothing was written.
+- `a_table_command_refuses_what_preflight_refuses`: `ask_plan` with `yes`, with and without
+  `--json`, on a plan the report refuses returns `Error::Refused` with that reason and nothing
+  was written.
 - `a_report_for_a_plan_has_fourteen_checks_in_order`.
 
 ### Done when
@@ -4106,8 +4171,10 @@ twin's screen the same way, through `with_picture`.
 
 **2. The plan's view carries the report** (`src/controller.rs`). `PlanView` gains
 `pub report: Option<crate::preflight::Report>`: `None` for a backup, a need and a planner's refusal.
-In `replan_now` the report is made while the unit is still locked
-(`Report::for_plan(unit, &plan)` on the planner's `Ok`), and the view is made by one new function:
+The `match` that makes the view is in `publish` (F5), which `replan_now` and `plan_custom` both
+use. Both make the report while the unit is still locked (`Report::for_plan(unit, &plan)` on the
+planner's `Ok`) and hand `publish` a `Result<(Plan, Report), Error>`; the F5 tests in `seam_tests`
+that call `publish` pass a report too. `publish` makes the view with one new function:
 
 ```rust
 /// The window's view of a plan with its report. A report that refuses gives a refusal:
@@ -4182,7 +4249,8 @@ spoken labels do not change.
 
 ### Files
 - Changed: `src/preflight.rs` (`Picture`, the field, `with_picture`, `spoken`, the change map);
-  `src/controller.rs` (`PlanView::report`, `view_of`, and `replan_now` using it); `src/ui.rs`
+  `src/controller.rs` (`PlanView::report`, `view_of`, `publish` using it, `replan_now` and
+  `plan_custom` making the report); `src/ui.rs`
   (`review_body`, the `Dialog::Review` arm, the textures kept on `App`); `src/ui/preflight.rs` (the
   strip).
 - Not touched: `Controller::confirm`, `src/ops.rs`, `src/formats.rs`, `src/cli.rs` and `src/cli/`,
@@ -4657,8 +4725,8 @@ guarded way to write.
   `fm1_016_image`, `image_016`, `package`, `own`, `session_with`, `fm1_session`.
 
 ### Behaviour
-Paths: this lane's two module rooms are written here as `src/watch/` and `src/mcp/`. If
-`seams.md` places them elsewhere, its paths win and the file and item names below stay.
+Paths: this lane's two module rooms are `src/watch.rs` and `src/mcp.rs`, with their files under
+`src/watch/` and `src/mcp/`.
 
 `src/watch/settle.rs`:
 
@@ -4734,13 +4802,17 @@ pub fn round<F: Flash>(s: &mut Session<F>, raw: &[u8], accept_warnings: bool,
   Every outcome but `Written` and `Failed` has `State::Untouched`. `warnings` is the plan's from
   step 4 on. `backup` and `can_start` are read from the session after the last step.
 
+If lane V is built when this task is (`src/preflight.rs` has `Report::for_plan`), `write` calls
+`preflight::Report::for_plan(s, plan).allow()` before `apply`; a refusal is the error, with the
+state `Untouched`. If it is not, lane V adds the call.
+
 `can_start` is what later tasks use to decide whether a unit may leave download mode: a unit
 whose firmware does not check out (part-written now, or already when the session opened) is
 never started.
 
 ### Files
 - Add `src/watch/settle.rs`, `src/watch/round.rs`.
-- Change `src/watch/mod.rs` (the room): declare the two modules.
+- Change `src/watch.rs` (the room): declare the two modules.
 - Change `src/tests.rs` only if `seams.md` does not say it is done: the helper functions
   `image_016`, `image_016_with`, `fm1_016_image`, `package`, `package_with`, `own`,
   `session_with`, `fm1_session` become `pub(crate)`. Nothing else in that file.
@@ -4939,7 +5011,7 @@ backup folder. L5 and L6 drive the MCP server with the same fake, so keep these 
 ### Files
 - Add `src/watch/bench.rs` (the trait and `Seen` only), `src/watch/run.rs`,
   `src/watch/fake.rs`.
-- Change `src/watch/mod.rs`: declare them.
+- Change `src/watch.rs`: declare them.
 - Do not touch `src/cli.rs` or anything under `src/cli/`, `src/ops.rs`, `src/midi.rs`,
   `src/scsi.rs`, `Cargo.toml`.
 
@@ -5149,7 +5221,7 @@ it: this is from how Windows treats such programs and is confirmed in the hardwa
 ### Files
 - Add `src/watch/words.rs`, `src/watch/stop.rs`, `docs/lab.md`.
 - Change `src/watch/bench.rs` (`RealBench`), `src/watch/round.rs` (the one line in `write`),
-  `src/watch/mod.rs`, `src/cli/watch.rs` (the room), `src/macos.rs` (`usb_helper`, as above),
+  `src/watch.rs`, `src/cli/watch.rs` (the room), `src/macos.rs` (`usb_helper`, as above),
   and the usage text where `seams.md` says a command adds its line.
 - Do not touch `Cargo.toml`, `src/main.rs`, the command table beyond that usage line,
   `src/ops.rs`, `src/midi.rs`, `docs/usage.md`.
@@ -5337,7 +5409,7 @@ the call log {path}: {e}")`. The server writes:
 
 ### Files
 - Add `src/mcp/proto.rs`, `src/mcp/log.rs`.
-- Change `src/mcp/mod.rs` (the room): declare them.
+- Change `src/mcp.rs` (the room): declare them.
 - Do not touch `src/cli/mcp.rs` (the command stays as the foundation left it until L5),
   `Cargo.toml`, `src/main.rs`.
 
@@ -5504,7 +5576,7 @@ handshake of 2025-11-25 and 2025-06-18).
 
 ### Files
 - Add `src/mcp/tools.rs`.
-- Change `src/mcp/mod.rs`, `src/cli/mcp.rs` (the room), `docs/lab.md`.
+- Change `src/mcp.rs`, `src/cli/mcp.rs` (the room), `docs/lab.md`.
 - Do not touch `src/watch/` except to make an item `pub`, `Cargo.toml`, `src/main.rs`,
   `src/store.rs`, `docs/usage.md`.
 
@@ -5629,7 +5701,9 @@ Otherwise the plan replaces the one that waited, and the answer is `plan_id`, `e
    {n} warning(s) and was not written. Read them, and call apply_plan again with
    accept_warnings: true if they are acceptable: {warnings}".
 6. `model_settled` and `firmware_only` once more, then `round::write` (L1), which holds the
-   `Writing` guard. The plan is dropped whatever the result.
+   `Writing` guard. The plan is dropped whatever the result. A write of this tool goes through
+   `round::write` and nowhere else, so pre-flight's `Report::for_plan(..).allow()` (L1, when lane V
+   is built) holds here too; if `round::write` does not have it and lane V is built, add it there.
    - written: `{"written": true, "sectors", "kib", "verified": true, "backup", "firmware",
      "app"}`, the last two from the session's analysis after the write.
    - `State::Partial`: "{error}; the unit is part-written and will not start: it stays in
@@ -5673,7 +5747,7 @@ says in these or plainer words:
 ### Files
 - Add `src/mcp/write.rs`.
 - Change `src/mcp/tools.rs` (`Lab` holds the waiting plan, lists and calls the four tools;
-  `Units::take_session`; the one changed text), `src/mcp/mod.rs`, `src/cli/mcp.rs` (`prepare`
+  `Units::take_session`; the one changed text), `src/mcp.rs`, `src/cli/mcp.rs` (`prepare`
   takes `--allow-writes` into `McpOptions { pub writes: bool, .. }`; the two lines; the usage
   line), `docs/lab.md`.
 - Do not touch `src/ops.rs`, `src/jl.rs`, `src/watch/` except to make an item `pub`,
@@ -6391,7 +6465,9 @@ in this order:
    ranges}), from the page of unit {id | "without an ID"}. The boot area, the firmware and its
    data stay as they are.` The title is `Restore factory data from a paper backup`: it starts
    with `Restore`, so `Session::apply` shows RESTORE BACKUP on the unit's screen. The target is
-   `self.flash` with the allowed ranges replaced by the page's bytes; then `Plan::new`.
+   `self.flash` with the allowed ranges replaced by the page's bytes; then `Plan::new`, then
+   `plan.factory = board.factory.to_vec()` (the guard of the write path refuses a change to
+   factory data that the plan does not list).
 
 **Why this is safe to allow.** The ranges are the ones `plan_restore` already writes when it
 takes a backup for this unit's, under a stricter test of "this unit". The bytes are checked
@@ -6429,7 +6505,7 @@ Sessions are `FakeFlash` ones from `src/paper/testkit.rs`; "the same unit" is a 
 with the same ID string.
 - `a_page_goes_back_onto_the_unit_it_came_from`: captured, the factory ranges of a second
   session's flash erased, planned and applied: the flash equals the first one's; `allowed` is
-  the factory ranges; the title starts with `Restore`.
+  the factory ranges; `factory` is `board.factory`; the title starts with `Restore`.
 - `nothing_but_the_factory_ranges_can_change`: on a unit whose firmware and boot area differ
   from what they were when the page was made, the target equals the unit's flash outside
   `Board::factory`, for an FM-1 and an SMK-37, and no allowed range starts below 0xC1000.
@@ -6778,7 +6854,7 @@ tests calls it until K5, and a module nothing calls brings dead-code warnings; K
 
 ### Files
 - Added: `src/kiosk/machine.rs` (with its tests in a `#[cfg(test)] mod tests` at the end).
-- Changed: the kiosk room file (`src/kiosk/mod.rs`, or as `seams.md` names it): the one `mod`
+- Changed: the kiosk room file (`src/kiosk.rs`, with the lane's files under `src/kiosk/`): the one `mod`
   line and a `//!` comment saying what the kiosk is.
 - Not touched: everything else. No device code, `ops.rs`, `controller.rs`, `cli`, `Cargo.toml`.
 
@@ -7045,6 +7121,10 @@ pub fn unit_folder(root: &Path, unit: Option<&str>, image: &[u8]) -> PathBuf;
 
 The worker never calls `Flash::erase` or `Flash::program`, never builds a `Plan` itself, and
 never retries a failed write: what failed is reported, with its backup.
+
+If lane V is built when this task is (`src/preflight.rs` has `Report::for_plan`), `write` calls
+`preflight::Report::for_plan(&session, &plan).allow()?` before `Session::apply`; a refusal is
+`Input::PlanRefused` with its words and nothing is written. If it is not, lane V adds the call.
 
 For the tests add `src/kiosk/fake.rs` (`#[cfg(test)]` only): `FakeUnit`, a `Flash` that wraps a
 `FakeFlash`, passes every method on, keeps the `Show::Text` lines it was sent (row and text)
@@ -7319,7 +7399,9 @@ impl Job {
   when there is none. `plan` is lane C's planner for putting a cartridge on a unit, and
   nothing else of lane C: the kiosk never ejects, so a stranger's unit never changes the
   shelf (the unit's old data is in its recovery backup). If lane C offers the insert only
-  together with an eject, do not call it: stop and report. For each warning lane C's planner
+  together with an eject, do not call it: stop and report. The planner is
+  `Session::plan_cartridge(&cart, &kept)` (C2): `plan` calls `s.save_backup(None)`, then
+  `cart::plan::kept_in_backup(s, &path)`, then `plan_cartridge`. For each warning lane C's planner
   can give (read it), add a name to `warnings::warning_code` and `WARNING_CODES`, with a test
   that makes the warning with that planner.
 - `--model` can only narrow: one not in `fits` is refused, `--model X: <job name> is for
@@ -7358,8 +7440,8 @@ If the table can only return 0 or 1, the command flushes the sink and calls
 
 **The real dock** (`src/kiosk/usb_dock.rs`, `UsbDock`): `present` is the paths of
 `find_devices()`; `open` is what the other commands do (`Device::open`, `Connection::start`,
-`Session::open`, or the one function `seams.md` gives for it, so the snapshot hook is
-attached); `limit` is 4 on Linux and 1 everywhere else; `problem` is `SG_DRIVER` when
+`Session::open`), then `cli::unit::attach(&mut s, None, Recorder::standard(|m| eprintln!("{m}")))`,
+without which `Session::open` leaves no recorder and nothing is recorded as first read; `limit` is 4 on Linux and 1 everywhere else; `problem` is `SG_DRIVER` when
 `needs_sg_driver()`. Nothing in it can be tested without a unit: keep it to those calls.
 
 Why `limit` is 1 off Linux, to be kept as the comment on it: on Windows without administrator

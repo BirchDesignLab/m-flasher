@@ -649,7 +649,9 @@ in this order:
    ranges}), from the page of unit {id | "without an ID"}. The boot area, the firmware and its
    data stay as they are.` The title is `Restore factory data from a paper backup`: it starts
    with `Restore`, so `Session::apply` shows RESTORE BACKUP on the unit's screen. The target is
-   `self.flash` with the allowed ranges replaced by the page's bytes; then `Plan::new`.
+   `self.flash` with the allowed ranges replaced by the page's bytes; then `Plan::new`, then
+   `plan.factory = board.factory.to_vec()` (the guard of the write path refuses a change to
+   factory data that the plan does not list).
 
 **Why this is safe to allow.** The ranges are the ones `plan_restore` already writes when it
 takes a backup for this unit's, under a stricter test of "this unit". The bytes are checked
@@ -687,7 +689,7 @@ Sessions are `FakeFlash` ones from `src/paper/testkit.rs`; "the same unit" is a 
 with the same ID string.
 - `a_page_goes_back_onto_the_unit_it_came_from`: captured, the factory ranges of a second
   session's flash erased, planned and applied: the flash equals the first one's; `allowed` is
-  the factory ranges; the title starts with `Restore`.
+  the factory ranges; `factory` is `board.factory`; the title starts with `Restore`.
 - `nothing_but_the_factory_ranges_can_change`: on a unit whose firmware and boot area differ
   from what they were when the page was made, the target equals the unit's flash outside
   `Board::factory`, for an FM-1 and an SMK-37, and no allowed range starts below 0xC1000.

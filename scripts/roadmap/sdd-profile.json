@@ -1,7 +1,7 @@
 {
   "name": "m-flasher",
   "shell": "bash",
-  "budget": "standard",
+  "budget": "lean",
   "verify": {
     "typecheck": "cargo check --all-targets",
     "test": "cargo test --release"

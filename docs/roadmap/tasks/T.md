@@ -24,32 +24,34 @@ the store. The commands, the page and lane C build on it.
 ### Behaviour
 **The store, as this brief writes it.** `seams.md` has the real names. Where it differs, its
 names win and the meaning below stays.
-- `Store`: the open sector store. `Store::list()` gives every snapshot, `Store::image(id)` an
-  image with every sector checked, `Store::put(image, unit_id, model, firmware, why, time)` keeps
-  one.
-- `Snapshot`: one manifest. This lane reads `id` (text), `unit_id` (`Option`, the 16 hex digits
-  `Session::unit_id` holds), `model` (a `Board::key`, or other text when the model was not known),
-  `firmware` (the session's `analysis.firmware_text` at the time, so `partial` after an
-  interrupted write), `why`, `time` (seconds since 1970, UTC), `sectors` (256 SHA-256 hashes,
-  sector 0 first), `sha256` (of the whole image), `pinned`, `label`.
-- `why` has four kinds: the hook's first read, the hook's write that verified (with the plan's
-  title), a backup file taken in (with its file name), and an image another lane keeps (with
-  that lane's text). If the store's `why` is plain text, the hook's two texts are the ones
-  `seams.md` gives, a taken-in backup's begins `backup ` and a kept image's begins `kept `.
+- `Store`: the open sector store. `Store::units()` gives the unit keys and
+  `Store::list(unit_key)` a unit's snapshots, `Store::read(unit_key, id)` an image with every
+  sector checked, `Store::put_at(image, &Origin, time)` keeps one.
+- `Snapshot`: one manifest. This lane reads `id` (text), `unit_key`, `origin.unit` (`Option`, the
+  16 hex digits `Session::unit_id` holds), `origin.model` (`Option`: a `Board::key`; none when
+  the model was not known, shown as `unknown`), `origin.firmware` (the session's
+  `analysis.firmware_text` at the time, so `partial` after an interrupted write),
+  `origin.reason`, `time` (milliseconds since 1970, UTC), `sectors` (256 SHA-256 hashes, sector
+  0 first), `image` (the SHA-256 of the whole image), `pinned`, `label` (empty for none).
+- `origin.reason` is text and tells four kinds apart: the hook's first read (`first read`), the
+  hook's write that verified (`after: ` and the plan's title), a backup file taken in (begins
+  `imported: `, then the file name; the store's own `import` writes the same), and an image
+  another lane keeps (begins `kept `, then that lane's text).
 
 **Kinds.** In `src/history.rs`:
 - `pub enum Kind { Read, Written, Import, Kept }` and `pub fn kind_of(s: &Snapshot) -> Kind`, the
-  one function that reads the store's `why`.
+  one function that reads the store's `origin.reason`.
 - `pub fn is_state(s) -> bool`: `Read`, `Written` or `Import`. Only a state is a point of a
   unit's history. A kept image never is: another lane may keep an image that no unit ever held
   (boot area blank, say), and it must not become something to roll back to.
 - `pub fn is_automatic(s) -> bool`: `Read` or `Written`.
-- `pub fn is_partial(s) -> bool`: `s.firmware == "partial"`, the word `Session::mark_partial`
+- `pub fn is_partial(s) -> bool`: `s.origin.firmware == "partial"`, the word `Session::mark_partial`
   sets and a backup's `.json` then carries.
 - `pub fn why_text(s) -> String`: `as read`, `after: {plan title}`, `backup {file name}`, or the
   kept image's own text.
 - `pub fn short(id: &str) -> &str`: its first 8 characters (all of it when shorter).
-- `pub fn secs(s: &Snapshot) -> u64`: the one place that turns the store's time into seconds.
+- `pub fn secs(s: &Snapshot) -> u64`: the one place that turns the store's time into seconds
+  (`time / 1000`).
   `pub fn when(secs) -> String` is local time as `%Y-%m-%d %H:%M`, `pub fn stamp(secs)` local
   time as `%Y%m%d-%H%M%S` (a backup's own stamp), `pub fn rfc3339(secs)` UTC with a `Z`.
 
@@ -78,7 +80,7 @@ Rules, in this order:
   by `(secs, id)`. `Timeline::newest()`, `Timeline::model()` (of the newest),
   `Timeline::points() -> Vec<Point<'_>>`, `Timeline::point_of(id) -> Option<Point<'_>>`.
 - `pub struct Point<'a> { pub snapshots: Vec<&'a Snapshot> }`: the states in a row that hold the
-  same image (equal `sha256`), oldest first. A unit read again unchanged is one point, not many.
+  same image (equal `image`), oldest first. A unit read again unchanged is one point, not many.
   `first()`, `id()` (of the first), `time()` (of the first), `last_seen()` (time of the last),
   `seen()` (how many), `pinned()` (any of them), `label()` (the first that has one).
 - `pub struct History { pub units: Vec<Timeline>, pub kept: Vec<Snapshot> }`. `units` holds
@@ -203,7 +205,7 @@ rule for what the history keeps by default exists as one tested function.
 store.
 - `pub struct About<'a> { pub unit_id: Option<&'a str>, pub model: &'a str, pub firmware: &'a str, pub why: &'a str }`.
 - `pub fn store_image(store: &Store, image: &[u8], about: &About) -> Result<Snapshot, Error>`:
-  keeps the image as a kept image (`Kind::Kept`, `why` as given, the time now). Refuses `not a
+  keeps the image as a kept image (`Kind::Kept`, reason `kept {why}`, the time now). Refuses `not a
   full image: {n} bytes, {FLASH_SIZE} expected`. A kept image is in no unit's timeline, is never
   rolled back to and is never dropped by retention.
 - `pub fn fetch_image(store: &Store, id: &str) -> Result<Vec<u8>, Error>`: the image of any
@@ -228,7 +230,8 @@ store.
      (the earlier one when a clock change makes it two); when there is none, or it is a time
      the clock skipped, the file's modified time.
   5. `Already(id)` when the history has a state with the same image SHA-256 and the same time.
-  6. Else `Store::put` as `Kind::Import` with the file's name, under that time: the point sits
+  6. Else `Store::put_at` with reason `imported: {file name}` (`Kind::Import`), under that time
+     in milliseconds: the point sits
      in the timeline where the backup was made, not at today. A store failure is
      `Skipped("cannot keep it: {e}")`.
 - `pub fn import_folder(store: &Store, dir: &Path) -> Result<Vec<(PathBuf, Taken)>, Error>`: every
@@ -323,7 +326,8 @@ point and a backup file, by region. Both have a `--json` form. Neither opens a u
 - `src/ops.rs`: `check_backup_file`, `Error`.
 
 ### Behaviour
-The rooms are `src/cli/history.rs` and `src/cli/diff.rs`. Each holds one function that takes the
+The room is `src/cli/history.rs`. It declares `mod diff;` (`src/cli/history/diff.rs`) and its
+`COMMANDS` holds `history` and `diff`. Each of the two files holds one function that takes the
 store, its arguments and a sink for its lines (`&mut dyn FnMut(String)`), so a test can run it;
 how the table calls it is in `seams.md`. A refusal is an `Error::Refused` with the words below.
 
@@ -393,7 +397,8 @@ m-flasher diff A B [--json]
   `region` is `Region::name`.
 
 ### Files
-- Changed: `src/cli/history.rs`, `src/cli/diff.rs` (the rooms), `src/history.rs` (`clean_label`,
+- Added: `src/cli/history/diff.rs`.
+- Changed: `src/cli/history.rs` (the room), `src/history.rs` (`clean_label`,
   `pin`, `label`).
 - Not touched: the command table and the foundation's other files in `src/cli/`, `src/ops.rs`,
   `src/store.rs`, `src/main.rs`.
@@ -418,7 +423,7 @@ is parsed with `serde_json` and read by field.
 
 ### Done when
 The tests above pass and `cargo test --release` is green. `src/cli/history.rs` and
-`src/cli/diff.rs` do not name `find_devices`, `Device`, `Connection` or `Session`: the two
+`src/cli/history/diff.rs` do not name `find_devices`, `Device`, `Connection` or `Session`: the two
 commands work with no unit and never open one.
 
 ### Not in this task
@@ -439,7 +444,7 @@ A command that drops a single snapshot by hand.
 `m-flasher rollback` puts a unit back to a point of its own history. The plan comes from
 `Session::plan_restore` and is written by `Session::apply`, so every restore rule holds and only
 the sectors that differ are written. `history export` writes a point out as an ordinary backup
-pair, which is also how the window will hand a point to its restore (T6).
+pair.
 
 ### Read first
 - `docs/roadmap/SPEC.md` (rules 1 to 3), `docs/roadmap/seams.md`: how a command gets a session
@@ -481,12 +486,13 @@ pair, which is also how the window will hand a point to its restore (T6).
      out`. This is stricter than `restore`, on purpose.
   4. `fetch_image(store, &target.id)`. The store checks every sector; its error is returned and
      nothing is planned.
-  5. `s.plan_restore(&image, target.unit_id.as_deref(), keep_bootloader)?`. Its refusals (another
+  5. `s.plan_restore(&image, target.origin.unit.as_deref(), keep_bootloader)?`. Its refusals (another
      model), its allowed ranges, notes and warnings stand as they are. Nothing of it is removed.
   6. `plan.title = format!("Restore the unit as it was on {}", when(secs(target)))`. It must
      begin with `Restore`: `Session::apply` picks the unit's own screen text from the start of
      the title, and any other start shows BOOTLOADER on the unit.
-  7. `facts(&image, &target.model, &s.flash, board key or "unknown")`.
+  7. `facts(&image, target.origin.model.as_deref().unwrap_or("unknown"), &s.flash, board key or
+     "unknown")`.
   8. At the front of `plan.notes`: `Against the unit as it is now: {facts.diff.sentence()}`.
   9. When the plan writes a sector below `BOOT_AREA` and `facts.boot` is some, a note: `The
      bootloader differs too: this puts back the point's ({point's}). To keep this unit's
@@ -509,7 +515,8 @@ pair, which is also how the window will hand a point to its restore (T6).
 - `pub fn previous<'a>(t: &'a Timeline, now: &[u8]) -> Option<&'a Snapshot>`: the first snapshot
   of the newest point that is not partial and whose image SHA-256 differs from that of `now`.
 
-**The command** (`src/cli/rollback.rs`).
+**The command** (`src/cli/history/rollback.rs`, declared in `src/cli/history.rs`; its `rollback`
+goes into that file's `COMMANDS` beside `history` and `diff`).
 ```text
 m-flasher rollback ID|previous [--keep-bootloader] [--yes] [--restart] [--json]
 ```
@@ -556,7 +563,8 @@ m-flasher rollback ID|previous [--keep-bootloader] [--yes] [--restart] [--json]
 
 ### Files
 - Added: `src/history/rollback.rs`.
-- Changed: `src/cli/rollback.rs` (the room), `src/cli/history.rs` (`export`), `src/history.rs`
+- Added: `src/cli/history/rollback.rs`.
+- Changed: `src/cli/history.rs` (`export`, `mod rollback;`, the entry in `COMMANDS`), `src/history.rs`
   (declares `rollback`).
 - Not touched: `src/ops.rs` (nothing is added to `plan_restore`, and nothing but it plans the
   write), `src/store.rs`, `src/controller.rs`, `src/ui.rs`.
@@ -588,7 +596,7 @@ Units are `FakeFlash`, with `own` set for a unit ID. The command's function is r
 
 ### Done when
 The tests above pass and `cargo test --release` is green. `src/history/rollback.rs` and
-`src/cli/rollback.rs` name neither `erase` nor `program`. `Plan::new` is reached only through
+`src/cli/history/rollback.rs` name neither `erase` nor `program`. `Plan::new` is reached only through
 `plan_restore`.
 
 ### Not in this task
@@ -797,23 +805,22 @@ the track by time: points are spaced evenly.
 
 ### Goal
 The history page acts. A point can be pinned and labelled, the backups folder can be taken in,
-and the unit can be put back to the point under the scrubber. The restore goes the way a backup
-file does today: the point is staged as a backup pair, chosen as the file to restore, planned by
-`plan_restore`, shown in the review dialog and written only from there.
+and the unit can be put back to the point under the scrubber. The restore is the plan of
+`plan_rollback`, handed to the window with `plan_custom`, shown in the review dialog and written
+only from there.
 
 ### Read first
 - `docs/roadmap/SPEC.md` (rules 1 and 2), `docs/roadmap/seams.md`: how a page asks the window
   for the review of the controller's plan, the lane's folder in the data folder.
-- `src/controller.rs`: `Controller::pick_backup`, `set_keep_boot`, `confirm`, `replan_now` (its
-  `Mode::Restore` branch: the file is read, `check_backup_file`, `backup_unit_id`,
-  `plan_restore`), `Shared` (`mode`, `plan`, `keep_boot`, `busy`, `phase`, `backup_dir`,
-  `file_path`), `PlanView`, `PlanKind`, `FileKind`, `Controller::log`.
+- `src/controller.rs`: `Controller::plan_custom`, `set_keep_boot`, `confirm`, `Shared` (`custom`,
+  `plan`, `keep_boot`, `busy`, `phase`, `backup_dir`), `PlanView`, `PlanKind`,
+  `Controller::log`.
 - `src/ui.rs` or its successor: `Dialog::Review` in `App::dialogs` (what the review shows and
-  that only WRITE calls `confirm`), `review_when_planned` in `App::ui`, the primary key and its
+  that only WRITE calls `confirm`), `PageCtx::review` (F5), the primary key and its
   bolt, `checkbox`, the file field of `file_row`, `accessible_readonly_text` (a real text control
   for a screen reader).
 - `src/ui/history.rs` and `src/history/view.rs` from T5; `src/history/rollback.rs` (`facts`,
-  `export_pair`) from T4; `src/history.rs` (`pin`, `label`, `clean_label`) from T3;
+  `plan_rollback`) from T4; `src/history.rs` (`pin`, `label`, `clean_label`) from T3;
   `src/history/keep.rs` (`import_folder`, `Taken`) and `src/history/retain.rs` (`tidy`) from T2.
 
 ### Behaviour
@@ -859,48 +866,36 @@ not 0.
   - the point is the unit as it is, or nothing differs: `THIS IS THE UNIT AS IT IS NOW`, off;
   - a partial point: `NOT A STATE TO GO BACK TO`, off;
   - the facts not ready: `READING THE POINT…`, off;
-  - staging: `STAGING…`, off; planning: `PLANNING…`, off;
+  - planning: `PLANNING…`, off;
   - else `REVIEW & RESTORE THIS POINT`, on when the page is live and `st.phase` is `Ready`.
-- On a press the worker stages the point: `pub fn stage_restore(store: &Store, dir: &Path, s: &Snapshot) -> Result<PathBuf, Error>`
-  in `src/history/rollback.rs` removes the `.bin` and `.json` files that are directly in `dir`
-  (the lane's folder in the data folder, `history/restore`; only this function writes there),
-  then calls `export_pair` to `dir/{model}-{stamp}-{short}.bin`. The firmware text is not in the
-  name: it was read from a unit. Then the page calls `ctl.pick_backup(path)` and remembers the
-  path. Nothing in the backups folder is touched.
-- From then on, each frame (`pub fn after_staging(..) -> Next` in `src/history/view.rs`, with
-  `pub enum Next { Wait, Review, Stop }`): while the controller is busy, wait. If the mode is no
-  longer `Restore` or the restore file is no longer the staged path, stop: the user chose
-  something else. If the plan is a write that is ready, ask the window for the review and stop.
-  If it is a write with no sectors, or refused (the controller has raised its alert), stop.
+- On a press the page calls `ctl.plan_custom(what, f, None)`, `what` being `ROLL BACK TO {id}`
+  and `f` opening the store, loading the `History`, resolving the point's id and returning the
+  `plan` of `plan_rollback(unit, &store, &history, target, keep_boot)`, `keep_boot` being
+  `st.keep_boot` as it was at the press. The page remembers `what`.
+- From then on, each frame (`pub fn after_asking(..) -> Next` in `src/history/view.rs`, with
+  `pub enum Next { Wait, Review, Stop }`): while the controller is busy, wait. If `st.custom` is
+  no longer the page's `what`, stop: the user chose something else, or the plan was refused (the
+  controller has raised its alert). If the plan is a write that is ready, set `cx.review` and
+  stop, so it is asked for once. A write with no sectors: stop.
 - So what the user is shown and must confirm, in this order: on the page, the point (the
   display), what differs by region (the table), the bootloader line and the checkbox; then the
-  review dialog as it is for any restore: the line `RESTORE {file} · N SECTORS (K KiB) ·
-  {range}`, `Restore a backup: writes N sectors (K KiB): {ranges}`, `plan_restore`'s notes and
+  review dialog as it is for any write: the line `ROLL BACK TO {id} · N SECTORS (K KiB) ·
+  {range}`, `Restore the unit as it was on {when}: writes N sectors (K KiB): {ranges}`, `plan_restore`'s notes and
   warnings, the recovery backup line, `Do not unplug or switch off the unit while it writes.`,
   and the keys CANCEL and WRITE N SECTORS. Only WRITE N SECTORS writes, through
   `Controller::confirm`. The page has no write of its own and adds no way round the review.
 - After the write the hook keeps the result, the session's snapshot id changes, and the page
   loads again with the scrubber at NOW.
-- **Asking for the review.** `seams.md` says how a page does it. If it gives no way, this task
-  makes the one shared change it needs: in the window's frame function, where
-  `review_when_planned` is read, `st.mode == Mode::Bootloader` becomes `matches!(st.mode,
-  Mode::Bootloader | Mode::Restore)`, and what a page is handed gains a way to set that flag.
-  Nothing else there changes, and the hand-in says so.
 
 ### Files
 - Changed: `src/ui/history.rs`, `src/history/view.rs` (`import_words`, `restore_key`,
-  `after_staging`), `src/history/rollback.rs` (`stage_restore`).
-- Perhaps, as said above and only then: the window's frame function, for `review_when_planned`.
-- Not touched: `src/controller.rs` (the page uses `pick_backup`, `set_keep_boot`, `log` and
-  `snapshot` as they are), `src/ops.rs`, `src/store.rs`, the review dialog.
+  `after_asking`).
+- Not touched: `src/ui.rs`, `src/controller.rs` (the page uses `plan_custom`, `set_keep_boot`,
+  `log` and `snapshot` as they are), `src/ops.rs`, `src/store.rs`, the review dialog.
 
 ### Tests first
-- `a_staged_point_is_one_backup_pair_that_checks_out`: staged twice, the folder holds one `.bin`
-  and one `.json`; `check_backup_file` passes; `backup_unit_id` gives the unit.
-- `a_staged_point_plans_as_the_rollback_command_does`: `plan_restore` on the staged file gives
-  the sectors `plan_rollback` gives for the point.
-- `the_review_is_asked_for_only_for_the_staged_file`: `after_staging` while busy, with another
-  mode, with another file, with a refused plan, with an empty plan and with a ready one.
+- `the_review_is_asked_for_only_for_the_pages_own_plan`: `after_asking` while busy, with another
+  `custom`, with none, with a refused plan, with an empty plan and with a ready one.
 - `the_restore_key_says_why_it_is_off`: each state of `restore_key`.
 - `the_label_field_is_a_text_input_with_a_name`: its AccessKit role and label.
 - `taking_in_from_the_page_says_the_counts`: `import_words`.
@@ -914,11 +909,11 @@ dialog's WRITE key.
 ### Not in this task
 A confirmation dialog of the page's own. Restoring part of a point. Dropping a point by hand.
 Exporting a point from the page (`history export` does it). The first page's restore panel is
-unchanged; after a staged restore it shows the staged file as the chosen backup.
+unchanged.
 
 ### Hardware check
 - FM-1, two points or more. Scrub to an earlier point, press REVIEW & RESTORE THIS POINT: the
-  review opens and names RESTORE and the sector count. CANCEL: switched off and on, the unit
+  review opens and names ROLL BACK TO and the sector count. CANCEL: switched off and on, the unit
   starts as before.
 - Again, and WRITE N SECTORS: the unit's screen says RESTORE BACKUP and counts; the window says
   DONE; switched off and on, the unit runs the earlier firmware with its presets. The page has
@@ -948,7 +943,7 @@ No other crate: times are `chrono`, hashes `sha2`, the page `egui`, all there to
 ## Needs from the foundation
 
 `docs/roadmap/seams.md` decides the exact names and signatures. The briefs write placeholders
-(`Store`, `Snapshot`, `Store::list`, `Store::image`, `Store::put`) and tell the implementer that
+(`Store`, `Snapshot`, `Store::units`, `Store::list`, `Store::read`, `Store::put_at`) and tell the implementer that
 `seams.md` wins. What this lane needs to be true:
 
 1. **The store.** List every snapshot without reading images. Read an image by id with every
@@ -958,8 +953,8 @@ No other crate: times are `chrono`, hashes `sha2`, the page `egui`, all there to
    another thread keeps a snapshot is safe: a manifest is seen whole or not at all.
 2. **The snapshot record.** `id`; `unit_id` as `Session::unit_id` holds it, or none; `model` as a
    `Board::key` or `unknown`; `firmware` as the session's `analysis.firmware_text` at that moment,
-   so `partial` shows as it does in a backup's `.json`; a time that orders (seconds since 1970,
-   UTC); the 256 sector hashes, each the plain SHA-256 of the sector's bytes; the image's SHA-256;
+   so `partial` shows as it does in a backup's `.json`; a time that orders (milliseconds since
+   1970, UTC); the 256 sector hashes, each the plain SHA-256 of the sector's bytes; the image's SHA-256;
    `pinned`; `label`.
 3. **Why, as a kind.** Four kinds that can be told apart: the hook's first read, the hook's
    verified write (with the plan's title), a backup taken in (with its file name), an image kept
@@ -969,8 +964,9 @@ No other crate: times are `chrono`, hashes `sha2`, the page `egui`, all there to
    incomplete carries `partial`. If the hook can call `crate::history::tidy(&store, false)` off
    the write path after it keeps a snapshot, retention holds for people who never open the page;
    the room would need that function, doing nothing, from the start.
-5. **The command table.** Three commands for this lane, each with a room: `history`
-   (`src/cli/history.rs`), `diff` (`src/cli/diff.rs`), `rollback` (`src/cli/rollback.rs`). A
+5. **The command table.** Three commands for this lane, each in a file of its own: `history`
+   (`src/cli/history.rs`), `diff` (`src/cli/history/diff.rs`), `rollback`
+   (`src/cli/history/rollback.rs`), all three in the one room's `COMMANDS`. A
    command gets its positionals, flags of its own (`--unit VALUE`, `--dry-run`), the shared
    options (`--device`, `--board`, `--backup-dir`, `--yes`, `--restart`, `--keep-bootloader`,
    `--json`), the store, and a sink for its lines that a test can read. `rollback` may take
@@ -1012,7 +1008,7 @@ No other crate: times are `chrono`, hashes `sha2`, the page `egui`, all there to
 7. A unit with no unique ID is known by its key and MAC sector alone. An SMK-37 without an ID
    gets a second history once m-bootloader has put its copy of the calibration in that sector.
    Default taken: accept it; `plan_restore` treats that older image as another unit's too.
-8. The window's restore from a point goes through a staged backup pair and the first page's
-   restore, so the review shows `plan_restore`'s own words and the region words stay on the
-   page. Default taken: yes. The other choice is a seam for a page to hand the controller a
-   plan, with its own line for the display and the review.
+8. The window's restore from a point is the rollback plan, handed to the window with
+   `plan_custom`, so the review shows the plan's own words and the region words stay on the
+   page. Default taken: yes. The other choice is to stage a backup pair and use the first page's
+   restore.
